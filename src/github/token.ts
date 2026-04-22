@@ -141,12 +141,29 @@ export async function setupGitHubToken(): Promise<string> {
   const permissions = parseAdditionalPermissions();
 
   console.log("Exchanging OIDC token for app token...");
-  const appToken = await retryWithBackoff(
-    () => exchangeForAppToken(oidcToken, permissions),
-    {
-      shouldRetry: (error) => !(error instanceof WorkflowValidationSkipError),
-    },
-  );
+  let appToken: string;
+  try {
+    appToken = await retryWithBackoff(
+      () => exchangeForAppToken(oidcToken, permissions),
+      {
+        shouldRetry: (error) => !(error instanceof WorkflowValidationSkipError),
+      },
+    );
+  } catch (error) {
+    if (error instanceof WorkflowValidationSkipError) {
+      throw error;
+    }
+    // App token exchange can fail for certain event types (e.g. push events).
+    // Fall back to the built-in workflow token when available.
+    const defaultToken = process.env.DEFAULT_WORKFLOW_TOKEN;
+    if (defaultToken) {
+      console.log(
+        `App token exchange failed (${(error as Error).message}), falling back to workflow GITHUB_TOKEN`,
+      );
+      return defaultToken;
+    }
+    throw error;
+  }
   console.log("App token successfully obtained");
   core.setSecret(appToken);
 
