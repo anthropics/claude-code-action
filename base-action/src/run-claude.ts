@@ -18,6 +18,7 @@ export type ClaudeOptions = {
   showFullOutput?: string;
   /** Mode to switch to when auto mode was asked for but isn't available. */
   fallbackPermissionMode?: PermissionMode;
+  timeoutMinutes?: string;
 };
 
 export async function runClaude(

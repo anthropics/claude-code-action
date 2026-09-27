@@ -185,6 +185,7 @@ export async function runClaudeWithSdk(
     showFullOutput,
     hasJsonSchema,
     fallbackPermissionMode,
+    timeoutMs,
   }: ParsedSdkOptions,
 ): Promise<ClaudeRunResult> {
   // Create prompt configuration - may be a string or multi-block message
@@ -215,8 +216,22 @@ export async function runClaudeWithSdk(
   const messages: SDKMessage[] = [];
   let resultMessage: SDKResultMessage | undefined;
 
+  // Bounds the whole session (including a hung tool call that never returns) rather than relying solely on the surrounding job's timeout-minutes. Unset applies no internal bound, matching previous behaviour.
+  let timedOut = false;
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  let queryOptions = sdkOptions;
+  if (timeoutMs !== undefined) {
+    const abortController = sdkOptions.abortController ?? new AbortController();
+    queryOptions = { ...sdkOptions, abortController };
+    timeoutHandle = setTimeout(() => {
+      timedOut = true;
+      releasePrompt();
+      abortController.abort();
+    }, timeoutMs);
+  }
+
   try {
-    const session = query({ prompt, options: sdkOptions });
+    const session = query({ prompt, options: queryOptions });
     for await (const message of session) {
       messages.push(message);
 
@@ -257,10 +272,22 @@ export async function runClaudeWithSdk(
       }
     }
   } catch (error) {
+    if (timedOut) {
+      console.error(
+        `Claude Code session aborted: exceeded timeout_minutes (${String(timeoutMs)}ms) before producing a result`,
+      );
+      await writeExecutionFile(messages);
+      throw new Error(
+        `Claude Code session aborted after exceeding timeout_minutes (${String(timeoutMs)}ms)`,
+      );
+    }
     console.error("SDK execution error:", error);
     await writeExecutionFile(messages);
     throw new Error(`SDK execution error: ${error}`);
   } finally {
+    if (timeoutHandle !== undefined) {
+      clearTimeout(timeoutHandle);
+    }
     releasePrompt();
   }
 
@@ -280,6 +307,15 @@ export async function runClaudeWithSdk(
   if (initMessage && "session_id" in initMessage && initMessage.session_id) {
     result.sessionId = initMessage.session_id as string;
     core.info(`Set session_id: ${result.sessionId}`);
+  }
+
+  if (timedOut && !resultMessage) {
+    console.error(
+      `Claude Code session aborted: exceeded timeout_minutes (${String(timeoutMs)}ms) before producing a result`,
+    );
+    throw new Error(
+      `Claude Code session aborted after exceeding timeout_minutes (${String(timeoutMs)}ms)`,
+    );
   }
 
   if (!resultMessage) {
