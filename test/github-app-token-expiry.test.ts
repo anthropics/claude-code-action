@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -9,6 +9,8 @@ async function runWithInstallationToken({
   renewalResponse = "issue",
   branch,
   rotateInSession = false,
+  cancelAfterRotation = false,
+  observeBufferedComments = false,
   scrub = false,
   recordFailedPush = false,
 }: {
@@ -17,6 +19,8 @@ async function runWithInstallationToken({
   renewalResponse?: "issue" | "deny" | "reuse";
   branch?: string;
   rotateInSession?: boolean;
+  cancelAfterRotation?: boolean;
+  observeBufferedComments?: boolean;
   scrub?: boolean;
   recordFailedPush?: boolean;
 }) {
@@ -71,7 +75,7 @@ async function runWithInstallationToken({
         },
       }),
     );
-    await writeFile(outputPath, "");
+    await writeFile(outputPath, "preserved=parent-output\n");
     await writeFile(promptPath, "Help with this issue");
     await writeFile(summaryPath, "");
 
@@ -107,7 +111,11 @@ async function runWithInstallationToken({
           TEST_SESSION_MINUTES: String(minutes),
           TEST_RENEWAL_RESPONSE: renewalResponse,
           TEST_FINALIZATION_BRANCH: branch,
-          TEST_ROTATE_IN_SESSION: String(rotateInSession),
+          TEST_ROTATE_IN_SESSION: String(
+            rotateInSession || cancelAfterRotation,
+          ),
+          TEST_CANCEL_AFTER_ROTATION: String(cancelAfterRotation),
+          TEST_OBSERVE_BUFFERED_COMMENTS: String(observeBufferedComments),
           TEST_RECORD_FAILED_PUSH: String(recordFailedPush),
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: scrub ? "1" : undefined,
           OVERRIDE_GITHUB_TOKEN: override,
@@ -123,7 +131,16 @@ async function runWithInstallationToken({
     ]);
     const output = await readFile(outputPath, "utf8");
     const summary = await readFile(summaryPath, "utf8");
-    return { exitCode, log: stdout + stderr, output, summary };
+    const tokenDirectories = (await readdir(dir)).filter((name) =>
+      name.startsWith("claude-github-token-"),
+    );
+    return {
+      exitCode,
+      log: stdout + stderr,
+      output,
+      summary,
+      tokenDirectories,
+    };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -158,6 +175,7 @@ describe("GitHub App token during tag-mode finalization", () => {
       minutes: 61,
       branch: "claude-issue-7",
       rotateInSession: true,
+      observeBufferedComments: true,
     });
 
     expect(result.log).toContain(
@@ -170,9 +188,45 @@ describe("GitHub App token during tag-mode finalization", () => {
     expect(result.log).toContain(
       "Fixture received revocation of the previous token",
     );
+    expect(result.log).toContain(
+      "Fixture delivered buffered comments with the renewed token",
+    );
     expect(result.output).toMatch(/^conclusion<<.+\r?\nsuccess\r?\n/m);
     expect(result.exitCode).toBe(0);
   });
+
+  test.skipIf(process.platform === "win32")(
+    "restores outputs before publishing both tokens for revocation after cancellation",
+    async () => {
+      const result = await runWithInstallationToken({
+        minutes: 61,
+        cancelAfterRotation: true,
+        observeBufferedComments: true,
+      });
+
+      expect(result.exitCode).toBe(130);
+      expect(result.log).toContain(
+        "Fixture cancelled after rotating and modifying GITHUB_OUTPUT",
+      );
+      expect(result.log).not.toContain(
+        "Fixture called buffered comment delivery",
+      );
+      expect(result.log).not.toContain("Fetching issue comment 42");
+      expect(result.output).toContain("preserved=parent-output");
+      expect(result.output).not.toContain("fixture-spoofed");
+      expect(result.output).toMatch(
+        /^github_token<<.+\r?\ntest-renewed-installation-token\r?\n/m,
+      );
+      expect(result.output).toMatch(
+        /^github_app_previous_token<<.+\r?\ntest-installation-token\r?\n/m,
+      );
+      expect(result.output).toMatch(
+        /^skipped_due_to_workflow_validation_mismatch<<.+\r?\nfalse\r?\n/m,
+      );
+      expect(result.output).toMatch(/^conclusion<<.+\r?\nfailure\r?\n/m);
+      expect(result.tokenDirectories).toEqual([]);
+    },
+  );
 
   test("passes an authenticated push attempt to branch recovery after renewal", async () => {
     const result = await runWithInstallationToken({

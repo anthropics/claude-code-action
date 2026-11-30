@@ -1,5 +1,6 @@
 import * as core from "@actions/core";
 import { randomUUID } from "crypto";
+import { rmSync } from "fs";
 import { lstat, mkdtemp, realpath, rename, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { dirname, isAbsolute, join, relative, sep } from "path";
@@ -46,19 +47,15 @@ export class GitHubTokenSession {
   private inFlight?: Promise<void>;
   private stopped = false;
   private previous?: string;
+  private pending?: string;
 
   private constructor(
     readonly tokenPath: string,
     private current: string,
     private obtainedAt: number,
-    private publish: (current: string, previous: string) => void,
   ) {}
 
-  static async create(
-    token: string,
-    obtainedAt: number,
-    publish: (current: string, previous: string) => void,
-  ) {
+  static async create(token: string, obtainedAt: number) {
     const temp = await realpath(process.env.RUNNER_TEMP || tmpdir());
     const workspace = await realpath(
       process.env.GITHUB_WORKSPACE || process.cwd(),
@@ -77,7 +74,7 @@ export class GitHubTokenSession {
     try {
       const path = join(await realpath(directory), "token");
       await writeToken(path, token);
-      return new GitHubTokenSession(path, token, obtainedAt, publish);
+      return new GitHubTokenSession(path, token, obtainedAt);
     } catch (error) {
       await rm(directory, { recursive: true, force: true });
       throw error;
@@ -104,10 +101,12 @@ export class GitHubTokenSession {
       this.schedule(RETRY_DELAY_MS);
       return;
     }
+    this.pending = replacement;
     try {
       await writeToken(this.tokenPath, replacement);
     } catch {
       await revokeGitHubAppToken(replacement);
+      this.pending = undefined;
       core.warning(
         "Could not update the GitHub App token used by the active session",
       );
@@ -120,12 +119,16 @@ export class GitHubTokenSession {
     this.previous = this.current;
     this.current = replacement;
     this.obtainedAt = Date.now();
-    try {
-      this.publish(this.current, this.previous);
-    } catch {
-      core.warning("Could not record GitHub App token rotation for cleanup");
-    }
+    this.pending = undefined;
     this.schedule(TOKEN_RENEWAL_AGE_MS);
+  }
+
+  tokensForRevocation() {
+    // When cancellation interrupts a write, both the minted replacement and
+    // the credential it would replace may still be valid.
+    return this.pending
+      ? { token: this.pending, previous: this.current }
+      : { token: this.current, previous: this.previous };
   }
 
   async stop() {
@@ -143,7 +146,9 @@ export class GitHubTokenSession {
     await writeToken(this.tokenPath, token);
   }
 
-  async remove() {
-    await rm(dirname(this.tokenPath), { recursive: true, force: true });
+  remove() {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    rmSync(dirname(this.tokenPath), { recursive: true, force: true });
   }
 }

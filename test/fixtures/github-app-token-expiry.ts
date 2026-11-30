@@ -5,7 +5,7 @@ import type { ParsedGitHubContext } from "../../src/github/context";
 import { createInitialComment } from "../../src/github/operations/comments/create-initial";
 import * as gitConfig from "../../src/github/operations/git-config";
 import * as branchCleanup from "../../src/github/operations/branch-cleanup";
-import { readFile, writeFile } from "fs/promises";
+import { appendFile, readFile, writeFile } from "fs/promises";
 import { join } from "path";
 
 const appToken = process.env.OVERRIDE_GITHUB_TOKEN || "test-installation-token";
@@ -16,6 +16,7 @@ const exchangeUrl =
   "https://api.anthropic.com/api/github/github-app-token-exchange";
 let fixtureTokenPath: string | undefined;
 let fireRenewalTimer: (() => void) | undefined;
+let renewalFinished = false;
 let attemptedCommit: string | undefined;
 
 if (process.env.TEST_RECORD_FAILED_PUSH === "true") {
@@ -47,11 +48,15 @@ if (process.env.TEST_ROTATE_IN_SESSION === "true") {
   const schedule = globalThis.setTimeout;
   globalThis.setTimeout = ((callback: () => void, delay: number) => {
     const timer = schedule(callback, delay);
-    if (!fireRenewalTimer && delay > 50 * 60 * 1000) {
-      fireRenewalTimer = () => {
-        clearTimeout(timer);
-        callback();
-      };
+    if (delay > 50 * 60 * 1000) {
+      if (fireRenewalTimer) {
+        renewalFinished = true;
+      } else {
+        fireRenewalTimer = () => {
+          clearTimeout(timer);
+          callback();
+        };
+      }
     }
     return timer;
   }) as typeof globalThis.setTimeout;
@@ -104,6 +109,23 @@ mock.module("../../base-action/src/setup-claude-code-settings", () => ({
   setupClaudeCodeSettings: async () => {},
 }));
 
+mock.module("../../src/entrypoints/post-buffered-inline-comments", () => ({
+  postBufferedInlineComments: async ({
+    githubToken,
+  }: {
+    githubToken: string;
+  }) => {
+    if (process.env.TEST_OBSERVE_BUFFERED_COMMENTS !== "true") return;
+    console.log("Fixture called buffered comment delivery");
+    if (githubToken !== renewedToken) {
+      throw new Error(
+        "Buffered comment delivery did not receive the renewed token",
+      );
+    }
+    console.log("Fixture delivered buffered comments with the renewed token");
+  },
+}));
+
 mock.module("@anthropic-ai/claude-agent-sdk", () => ({
   query: async function* () {
     yield { type: "system", subtype: "init", session_id: "test-session" };
@@ -136,14 +158,34 @@ mock.module("@anthropic-ai/claude-agent-sdk", () => ({
       if ((await readFile(fixtureTokenPath, "utf8")).trim() !== appToken)
         throw new Error("Wrong initial session token");
       fireRenewalTimer();
-      for (let attempt = 0; attempt < 100; attempt++) {
-        if ((await readFile(fixtureTokenPath, "utf8")).trim() === renewedToken)
-          break;
+      for (let attempt = 0; attempt < 100 && !renewalFinished; attempt++) {
         await Bun.sleep(10);
       }
-      if ((await readFile(fixtureTokenPath, "utf8")).trim() !== renewedToken)
+      if (
+        !renewalFinished ||
+        (await readFile(fixtureTokenPath, "utf8")).trim() !== renewedToken
+      )
         throw new Error("Session token did not rotate");
       console.log("Fixture used the renewed token before Claude exited");
+      if (process.env.TEST_CANCEL_AFTER_ROTATION === "true") {
+        const outputPath = process.env.GITHUB_OUTPUT!;
+        const outputs = await readFile(outputPath, "utf8");
+        if (outputs.includes(renewedToken)) {
+          throw new Error(
+            "The active session could read the renewed token in GITHUB_OUTPUT",
+          );
+        }
+        await appendFile(
+          outputPath,
+          "github_token=fixture-spoofed-current\ngithub_app_previous_token=fixture-spoofed-previous\nskipped_due_to_workflow_validation_mismatch=true\nconclusion=success\n",
+        );
+        console.log(
+          "Fixture cancelled after rotating and modifying GITHUB_OUTPUT",
+        );
+        process.kill(process.pid, "SIGINT");
+        await Bun.sleep(2_000);
+        throw new Error("The action did not handle the cancellation signal");
+      }
     }
     yield { type: "result", subtype: "success", is_error: false };
   },

@@ -11,7 +11,6 @@ import {
 test("rotates the credential during the session and waits for an in-flight renewal at shutdown", async () => {
   const requested = Promise.withResolvers<void>();
   const response = Promise.withResolvers<Response>();
-  const publish = Promise.withResolvers<[string, string]>();
   const oidc = spyOn(core, "getIDToken").mockResolvedValue("test-second-oidc");
   const mask = spyOn(core, "setSecret").mockImplementation(() => {});
   const exchange = spyOn(globalThis, "fetch").mockImplementation(
@@ -30,7 +29,6 @@ test("rotates the credential during the session and waits for an in-flight renew
   const session = await GitHubTokenSession.create(
     "initial-test-token",
     Date.now() - TOKEN_RENEWAL_AGE_MS,
-    (current, previous) => publish.resolve([current, previous]),
   );
   try {
     session.start();
@@ -38,6 +36,10 @@ test("rotates the credential during the session and waits for an in-flight renew
     expect(await readFile(session.tokenPath, "utf8")).toBe(
       "initial-test-token\n",
     );
+    expect(session.tokensForRevocation()).toEqual({
+      token: "initial-test-token",
+      previous: undefined,
+    });
 
     let stopped = false;
     const finishing = session.stop().then((value) => {
@@ -48,11 +50,11 @@ test("rotates the credential during the session and waits for an in-flight renew
     expect(stopped).toBe(false);
     response.resolve(Response.json({ token: "renewed-test-token" }));
 
-    expect(await publish.promise).toEqual([
-      "renewed-test-token",
-      "initial-test-token",
-    ]);
     expect(await finishing).toMatchObject({
+      token: "renewed-test-token",
+      previous: "initial-test-token",
+    });
+    expect(session.tokensForRevocation()).toEqual({
       token: "renewed-test-token",
       previous: "initial-test-token",
     });
@@ -67,7 +69,7 @@ test("rotates the credential during the session and waits for an in-flight renew
   } finally {
     response.resolve(Response.json({ token: "renewed-test-token" }));
     await session.stop();
-    await session.remove();
+    session.remove();
     exchange.mockRestore();
     mask.mockRestore();
     oidc.mockRestore();
@@ -87,7 +89,7 @@ test("does not place credentials in the checkout", async () => {
     process.env.GITHUB_WORKSPACE = workspace;
     process.env.RUNNER_TEMP = nestedTemp;
     await expect(
-      GitHubTokenSession.create("test-token", Date.now(), () => {}),
+      GitHubTokenSession.create("test-token", Date.now()),
     ).rejects.toThrow("outside the workspace");
     expect(await readdir(nestedTemp)).toEqual([]);
   } finally {
