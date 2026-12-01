@@ -1,5 +1,6 @@
 import * as core from "@actions/core";
 import { execFileSync } from "child_process";
+import { randomUUID } from "crypto";
 import {
   appendFileSync,
   cpSync,
@@ -9,6 +10,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -296,6 +298,89 @@ export function fetchBranch(branch: string): void {
   fetchRef(`+refs/heads/${branch}:refs/remotes/origin/${branch}`, 1);
 }
 
+// A .gitattributes that a sparse checkout leaves out stays marked as left out while
+// useAttributesFrom has one on disk.
+const KEEP_SPARSE = ["-c", "sparse.expectFilesOutsideOfPatterns=true"];
+
+/**
+ * Makes `git checkout <ref> -- <path>` write the sensitive paths, which must be gone
+ * from disk, with the .gitattributes files of `ref` and not the checked-out commit's.
+ * That command reads each one from disk, or from the index if it isn't on disk.
+ * Returns a function that puts the files on disk back. The index entries that this
+ * removes are left to the caller's `git reset`. If it throws, the run stops, because
+ * without the config it would go on without its hooks and deny rules.
+ */
+function useAttributesFrom(ref: string): () => void {
+  // File names can be any bytes. Latin-1 keeps each one intact.
+  const git = (args: string[], input = "") =>
+    execFileSync("git", [...KEEP_SPARSE, ...args], {
+      input: Buffer.from(input, "latin1"),
+      stdio: ["pipe", "pipe", "pipe"],
+      maxBuffer: Infinity,
+    });
+  const list = (args: string[]) =>
+    git([...args, "-z", "--", ...SENSITIVE_PATHS])
+      .toString("latin1")
+      .split("\0")
+      .filter((path) => path.endsWith("/.gitattributes"));
+
+  // The files above the sensitive paths, from the working directory up to the root of
+  // the repository, where they differ.
+  const prefix = git(["rev-parse", "--show-prefix"]).toString().trimEnd();
+  const depth = prefix.split("/").length - 1;
+  const files = Array.from({ length: depth + 1 }, (_, up) => {
+    const path = `${"../".repeat(up)}.gitattributes`;
+    const inRepo = posix.join(prefix, path);
+    const [mode = "", , oid] = git(["ls-tree", "--full-tree", ref, inRepo])
+      .toString()
+      .split(/\s/);
+    // Git ignores one that is a link. An empty file keeps git from using the index's.
+    const content =
+      oid && mode.startsWith("100")
+        ? git(["cat-file", "blob", oid])
+        : Buffer.alloc(0);
+    const stats = lstatSync(path, { throwIfNoEntry: false });
+    const isSame = stats
+      ? stats.isFile() && readFileSync(path).equals(content)
+      : !oid && git(["ls-files", "--", path]).length === 0;
+    return { path, content, isSame, backup: `${path}-${randomUUID()}` };
+  }).filter(({ isSame }) => !isSame);
+
+  // Below them, checkout uses the files of `ref`, but it keeps index entries that `ref`
+  // doesn't have.
+  const inRef = new Set(list(["ls-tree", "-r", "--name-only", ref]));
+  const extra = list(["ls-files"]).filter((path) => !inRef.has(path));
+
+  const replaced: typeof files = [];
+  const putBack = () => {
+    for (const { path, backup } of replaced) {
+      rmSync(path, { recursive: true, force: true });
+      if (lstatSync(backup, { throwIfNoEntry: false })) {
+        renameSync(backup, path);
+      }
+    }
+  };
+  try {
+    for (const file of files) {
+      if (lstatSync(file.path, { throwIfNoEntry: false })) {
+        renameSync(file.path, file.backup);
+      }
+      replaced.push(file);
+      writeFileSync(file.path, file.content, { flag: "wx" });
+    }
+    if (extra.length > 0) {
+      git(
+        ["update-index", "--force-remove", "-z", "--stdin"],
+        extra.map((path) => `${path}\0`).join(""),
+      );
+    }
+  } catch (error) {
+    putBack();
+    throw error;
+  }
+  return putBack;
+}
+
 /**
  * Restores security-sensitive config paths from the PR base branch, or from the
  * branch that chooseConfigBranch picks in its place.
@@ -377,20 +462,25 @@ export function restoreConfigFromBase(baseBranch: string): string[] {
 
   fetchBranch(baseBranch);
 
-  for (const p of SENSITIVE_PATHS) {
-    try {
-      execFileSync(
-        "git",
-        ["checkout", `refs/remotes/origin/${baseBranch}`, "--", p],
-        { stdio: "pipe" },
-      );
-    } catch {
-      // Path doesn't exist on base — it stays deleted.
+  const ref = `refs/remotes/origin/${baseBranch}`;
+  const putAttributesBack = useAttributesFrom(ref);
+  try {
+    for (const p of SENSITIVE_PATHS) {
+      try {
+        execFileSync("git", [...KEEP_SPARSE, "checkout", ref, "--", p], {
+          stdio: "pipe",
+        });
+      } catch {
+        // Path doesn't exist on base — it stays deleted.
+      }
     }
+  } finally {
+    putAttributesBack();
   }
 
   // `git checkout <ref> -- <path>` stages the restored files. Unstage so the
-  // revert doesn't silently leak into commits the CLI makes later.
+  // revert doesn't silently leak into commits the CLI makes later. This also
+  // brings back the index entries that useAttributesFrom removed.
   try {
     execFileSync("git", ["reset", "--", ...SENSITIVE_PATHS], {
       stdio: "pipe",

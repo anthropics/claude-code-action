@@ -487,6 +487,131 @@ describe("restoreConfigFromBase", () => {
     ).toEqual([".claude/settings.json", "CLAUDE.md"]);
   });
 
+  describe("with .gitattributes", () => {
+    const HOOK = ".claude/hooks/check.sh";
+    const SCRIPT = "#!/bin/sh\n# $Id$\nexit 2\n";
+
+    // Commits files to main, and starts a new branch for a pull request there.
+    function setupBase(files: Record<string, string>): void {
+      git(["checkout", "main"]);
+      for (const [path, contents] of Object.entries(files)) {
+        writeRepoFile(path, contents);
+      }
+      git(["add", "--", ...Object.keys(files)]);
+      git(["update-index", "--chmod=+x", HOOK]);
+      git(["commit", "-m", "base files"]);
+      git(["push", "origin", "main"]);
+      git(["checkout", "-f", "-B", "pr"]);
+    }
+
+    function commitAttributes(path: string, contents: string): void {
+      writeRepoFile(path, contents);
+      git(["add", "--", path]);
+      git(["commit", "-m", "pr attributes"]);
+    }
+
+    function expectBaseFiles(): void {
+      expect(readRepoFile(HOOK)).toBe(SCRIPT);
+      expect(lstatRepoFile(HOOK).mode & 0o111).not.toBe(0);
+      expect(readRepoFile(".claude/settings.json")).toBe(
+        `${JSON.stringify({ source: "base" })}\n`,
+      );
+      expect(readRepoFile("CLAUDE.md")).toBe("base claude instructions\n");
+      expect(git(["diff", "--cached", "--name-only"])).toBe("");
+      expect(
+        readdirSync(repoDir).filter((name) =>
+          name.startsWith(".gitattributes-"),
+        ),
+      ).toEqual([]);
+    }
+
+    test.each([
+      [".gitattributes", "* text eol=crlf\n"],
+      [".gitattributes", ".claude/** working-tree-encoding=UTF-16\n"],
+      [".gitattributes", "* ident\n"],
+      [".claude/hooks/.gitattributes", "*.sh text eol=crlf\n"],
+    ])("ignores the PR's %s: %j", (path, attributes) => {
+      setupBase({ [HOOK]: SCRIPT });
+      commitAttributes(path, attributes);
+
+      restoreConfigFromBase("main");
+
+      expectBaseFiles();
+      // The PR's own file is as it was, apart from restored directories.
+      expect(git(["show", `:${path}`])).toBe(attributes);
+      expect(existsRepoFile(path)).toBe(!path.startsWith(".claude/"));
+    });
+
+    test("ignores attributes that are only in the index or on disk", () => {
+      setupBase({ [HOOK]: SCRIPT });
+      commitAttributes(".gitattributes", "* text eol=crlf\n");
+      rmSync(join(repoDir, ".gitattributes"));
+      restoreConfigFromBase("main");
+      expectBaseFiles();
+
+      git(["rm", "--cached", ".gitattributes"]);
+      git(["commit", "-m", "remove attributes"]);
+      writeRepoFile(".gitattributes", "* text eol=crlf\n");
+      restoreConfigFromBase("main");
+      expectBaseFiles();
+    });
+
+    test("uses the base branch's attributes and filters", () => {
+      git(["config", "filter.upper.smudge", "tr a-z A-Z"]);
+      setupBase({
+        [HOOK]: SCRIPT,
+        ".gitattributes": "CLAUDE.md filter=upper\n",
+      });
+      commitAttributes(".gitattributes", "CLAUDE.md -filter\n");
+
+      restoreConfigFromBase("main");
+
+      expect(readRepoFile("CLAUDE.md")).toBe("BASE CLAUDE INSTRUCTIONS\n");
+      expect(readRepoFile(HOOK)).toBe(SCRIPT);
+    });
+
+    test("works in a subdirectory of the repository", () => {
+      setupBase({ [HOOK]: SCRIPT, [`app/${HOOK}`]: SCRIPT });
+      commitAttributes(".gitattributes", "* text eol=crlf\n");
+      process.chdir(join(repoDir, "app"));
+
+      restoreConfigFromBase("main");
+
+      expect(readRepoFile(`app/${HOOK}`)).toBe(SCRIPT);
+      expect(readRepoFile(".gitattributes")).toBe("* text eol=crlf\n");
+      expect(existsRepoFile("app/.gitattributes")).toBe(false);
+    });
+
+    test("keeps a .gitattributes that a sparse checkout leaves out", () => {
+      setupBase({ [HOOK]: SCRIPT });
+      commitAttributes(".gitattributes", "* text eol=crlf\n");
+      git(["sparse-checkout", "set", "--no-cone", "/.claude/", "/CLAUDE.md"]);
+      expect(git(["ls-files", "-t", ".gitattributes"])).toStartWith("S ");
+      git(["checkout", "--", "."]);
+
+      restoreConfigFromBase("main");
+
+      expect(readRepoFile(HOOK)).toBe(SCRIPT);
+      expect(existsRepoFile(".gitattributes")).toBe(false);
+      expect(git(["ls-files", "-t", ".gitattributes"])).toStartWith("S ");
+    });
+
+    test("puts a link back and doesn't write through it", () => {
+      setupBase({ [HOOK]: SCRIPT, ".gitattributes": "*.png binary\n" });
+      const target = writeOutsideFile("attributes", "* text eol=crlf\n");
+      rmSync(join(repoDir, ".gitattributes"));
+      symlinkRepoFile(".gitattributes", target);
+      git(["add", ".gitattributes"]);
+      git(["commit", "-m", "pr link"]);
+
+      restoreConfigFromBase("main");
+
+      expectBaseFiles();
+      expect(lstatRepoFile(".gitattributes").isSymbolicLink()).toBe(true);
+      expect(readFileSync(target, "utf8")).toBe("* text eol=crlf\n");
+    });
+  });
+
   function git(args: string[]): string {
     return execFileSync("git", args, {
       cwd: repoDir,
