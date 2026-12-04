@@ -21,6 +21,7 @@ import { join } from "path";
 import {
   clearSessionState,
   disableGitPrograms,
+  mixHomeDenyRules,
   pinPushBranch,
   pinRestoredPaths,
   prepareGitForSession,
@@ -35,6 +36,10 @@ const KEYS = [
   "GITHUB_STEP_SUMMARY",
   "HOME",
   "XDG_CONFIG_HOME",
+  "MIX_ARCHIVES",
+  "MIX_HOME",
+  "MIX_XDG",
+  "XDG_DATA_HOME",
   "GIT_CONFIG_GLOBAL",
   "GIT_CONFIG_COUNT",
   "GIT_CONFIG_KEY_0",
@@ -646,5 +651,47 @@ describe("session guard", () => {
     expect(process.env.GIT_CONFIG_KEY_0).toBe("user.name");
     expect(process.env.GIT_CONFIG_KEY_1).toBe("core.fsmonitor");
     expect(process.env.GIT_CONFIG_KEY_2).toBe("core.hooksPath");
+  });
+
+  describe("mixHomeDenyRules", () => {
+    test("covers the default directory", () => {
+      expect(mixHomeDenyRules()).toEqual(["Edit(~/.mix/**)"]);
+    });
+
+    test("covers directories the workflow moved it to", () => {
+      process.env.MIX_HOME = "/opt/mix [1]/";
+      process.env.MIX_ARCHIVES = join(process.cwd(), ".archives");
+      expect(mixHomeDenyRules()).toEqual([
+        "Edit(~/.mix/**)",
+        "Edit(//opt/mix \\[1\\]/**)",
+        `Edit(/${join(process.cwd(), ".archives")}/**)`,
+      ]);
+    });
+
+    test("resolves a relative directory as mix does", () => {
+      process.env.MIX_HOME = ".mix";
+      expect(mixHomeDenyRules()).toEqual([
+        "Edit(~/.mix/**)",
+        `Edit(/${join(process.cwd(), ".mix")}/**)`,
+      ]);
+    });
+
+    test("covers the XDG directory when MIX_XDG is set", () => {
+      process.env.MIX_XDG = "1";
+      expect(mixHomeDenyRules()).toEqual([
+        "Edit(~/.mix/**)",
+        `Edit(/${join(dir, "home", ".local/share/mix")}/**)`,
+      ]);
+      process.env.XDG_DATA_HOME = "/data";
+      expect(mixHomeDenyRules()).toContain("Edit(//data/mix/**)");
+    });
+
+    test("leaves out a directory that holds the workspace", () => {
+      symlinkSync(process.cwd(), join(dir, "link"));
+      for (const path of [process.cwd(), "..", join(dir, "link")]) {
+        process.env.MIX_HOME = path;
+        expect(mixHomeDenyRules()).toEqual(["Edit(~/.mix/**)"]);
+      }
+    });
   });
 });
