@@ -154,7 +154,7 @@ export async function prepareAgentMode({
   }
 
   // Append user's claude_args (which may have more --mcp-config flags)
-  claudeArgs = `${claudeArgs} ${userClaudeArgs}`.trim();
+  claudeArgs = `${claudeArgs}\n${userClaudeArgs}`.trim();
 
   return {
     commentId: undefined,
