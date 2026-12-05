@@ -391,6 +391,8 @@ describe("git wrappers", () => {
       expect(run(scripts).status).toBe(0);
       expect(existsSync(marker)).toBe(false);
       // Without the recorded home, that config is read, so the check above means something.
+      // The file changes size because git skips the filter for a file it sees as unchanged.
+      writeFileSync(join(repo, "a.txt"), "changed");
       run(SCRIPTS);
       expect(existsSync(marker)).toBe(true);
     });
