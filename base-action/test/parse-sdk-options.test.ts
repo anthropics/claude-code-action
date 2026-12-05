@@ -292,6 +292,27 @@ describe("parseSdkOptions", () => {
     });
   });
 
+  // Why both package.json files pin shell-quote to 1.9.0: from 1.10.0, parse()
+  // loses the disallowedTools after the first value without an error, and throws
+  // "Bad substitution" on the second. The fix in 1.11.0 is for quote(), which
+  // this repository doesn't call.
+  describe("disallowedTools after unusual quoting", () => {
+    const cases: [string, string][] = [
+      ["an escaped apostrophe in single quotes", String.raw`'Don\'t push'`],
+      ["an unclosed ${ before a closed one", '"templates like ${a ${b}"'],
+    ];
+
+    for (const [name, value] of cases) {
+      test(`should keep disallowedTools after ${name}`, () => {
+        const result = parseSdkOptions({
+          claudeArgs: `--append-system-prompt ${value} --disallowedTools 'Bash(git push:*)'`,
+        });
+
+        expect(result.sdkOptions.disallowedTools).toEqual(["Bash(git push:*)"]);
+      });
+    }
+  });
+
   describe("mcp-config merging", () => {
     test("should pass through single mcp-config in extraArgs", () => {
       const options: ClaudeOptions = {
