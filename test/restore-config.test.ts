@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "child_process";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -485,6 +486,86 @@ describe("restoreConfigFromBase", () => {
     expect(
       git(["diff", "--name-only", "origin/main...HEAD"]).trim().split("\n"),
     ).toEqual([".claude/settings.json", "CLAUDE.md"]);
+  });
+
+  describe("when a checkout fails", () => {
+    function commitToMain(files: Record<string, string>): void {
+      git(["checkout", "main"]);
+      for (const [path, contents] of Object.entries(files)) {
+        writeRepoFile(path, contents);
+      }
+      git(["add", "--", ...Object.keys(files)]);
+      git(["commit", "-m", "base files"]);
+      git(["push", "origin", "main"]);
+      git(["checkout", "-f", "-B", "pr"]);
+    }
+
+    test("stops if a required filter that the PR drops fails", () => {
+      commitToMain({
+        ".gitattributes": ".claude/hooks/** filter=need\n",
+        ".claude/hooks/a.sh": "exit 2\n",
+      });
+      writeRepoFile(".gitattributes", "# none\n");
+      git(["commit", "-am", "pr drops the filter"]);
+      git(["config", "filter.need.smudge", "false"]);
+      git(["config", "filter.need.required", "true"]);
+
+      expect(() => restoreConfigFromBase("main")).toThrow(
+        "Could not restore Claude's config from main",
+      );
+
+      expect(existsRepoFile("CLAUDE.md")).toBe(false);
+      expect(readRepoFile(".gitattributes")).toBe("# none\n");
+      expect(git(["diff", "--cached", "--name-only"])).toBe("");
+    });
+
+    test("stops if git can't write its index", () => {
+      writeRepoFile(".git/index.lock", "");
+
+      expect(() => restoreConfigFromBase("main")).toThrow(
+        "Could not restore Claude's config from main",
+      );
+    });
+
+    test("stops even if the PR's attributes call the files LFS files", () => {
+      // Git stops at .env, before it has the base branch's .gitattributes.
+      commitToMain({
+        ".claude/.env": "base\n",
+        ".claude/.gitattributes": ".env filter=need\n",
+      });
+      writeRepoFile(".claude/.gitattributes", "* filter=lfs\n");
+      git(["commit", "-am", "pr attributes"]);
+      git(["config", "filter.need.smudge", "false"]);
+      git(["config", "filter.need.required", "true"]);
+
+      expect(() => restoreConfigFromBase("main")).toThrow(
+        "Could not restore Claude's config from main",
+      );
+    });
+
+    test("goes on if only a post-checkout hook fails", () => {
+      const hook = ".git/hooks/post-checkout";
+      writeRepoFile(hook, "#!/bin/sh\nexit 1\n");
+      chmodSync(join(repoDir, hook), 0o755);
+
+      restoreConfigFromBase("main");
+
+      expect(readRepoFile("CLAUDE.md")).toBe("base claude instructions\n");
+      expect(readRepoFile(".claude/settings.json")).toBe(
+        `${JSON.stringify({ source: "base" })}\n`,
+      );
+    });
+
+    test("goes on without what a sparse checkout leaves out", () => {
+      git(["checkout", "-f", "-B", "pr", "main"]);
+      git(["sparse-checkout", "set", "src"]);
+      expect(existsRepoFile(".claude")).toBe(false);
+
+      restoreConfigFromBase("main");
+
+      expect(existsRepoFile(".claude")).toBe(false);
+      expect(readRepoFile("CLAUDE.md")).toBe("base claude instructions\n");
+    });
   });
 
   describe("with .gitattributes", () => {

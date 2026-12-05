@@ -318,8 +318,8 @@ function gitBytes(
   });
 }
 
-const listSensitive = (args: string[]): string[] =>
-  gitBytes([...args, "-z", "--", ...SENSITIVE_PATHS])
+const listSensitive = (args: string[], paths = SENSITIVE_PATHS): string[] =>
+  gitBytes([...args, "-z", "--", ...paths])
     .toString("latin1")
     .split("\0")
     .filter(Boolean);
@@ -427,6 +427,55 @@ function checkFilters(
         `The pull request's .gitattributes has other filters for Claude's config than ${baseBranch}, so a commit could store that config unfiltered. Use the same filters for these files as ${baseBranch}, for example by updating the pull request.`,
       );
     }
+  }
+}
+
+/**
+ * Whether `ref` has files at a sensitive path, apart from unchanged ones that a sparse
+ * checkout leaves out. Checkout fails if there are none.
+ */
+function hasFilesToRestore(ref: string, path: string): boolean {
+  // "<tag> <mode> <oid> <stage>\t<path>" and "<mode> <type> <oid>\t<path>"
+  const parse = (entry: string) => {
+    const [info = "", name = ""] = entry.split(/\t(.*)/s);
+    return { fields: info.split(" "), name };
+  };
+  const leftOut = new Set(
+    listSensitive(["ls-files", "-t", "--stage"], [path])
+      .map(parse)
+      .filter(({ fields }) => fields[0] === "S")
+      .map(({ fields, name }) => `${fields[1]} ${fields[2]} ${name}`),
+  );
+  return listSensitive(["ls-tree", "-r", ref], [path])
+    .map(parse)
+    .some(
+      ({ fields: [mode, , oid], name }) =>
+        !leftOut.has(`${mode} ${oid} ${name}`),
+    );
+}
+
+/** Checks out a sensitive path, which stays deleted if there is nothing to restore. */
+function checkOutPath(ref: string, baseBranch: string, path: string): void {
+  const checkOut = (...config: string[]) =>
+    execFileSync(
+      "git",
+      [...KEEP_SPARSE, ...config, "checkout", ref, "--", path],
+      { stdio: "pipe" },
+    );
+  try {
+    checkOut();
+    return;
+  } catch {
+    if (!hasFilesToRestore(ref, path)) return;
+  }
+  // A post-checkout hook that fails also makes a checkout fail that worked. Any other
+  // failure can leave out hooks and deny rules, and the run must not go on without them.
+  try {
+    checkOut("-c", "core.hooksPath=/dev/null");
+  } catch {
+    throw new Error(
+      `Could not restore Claude's config from ${baseBranch}. Check that git can write these files in this job, including any filters that the branch's .gitattributes sets for them, such as Git LFS.`,
+    );
   }
 }
 
@@ -612,9 +661,8 @@ export function restoreConfigFromBase(baseBranch: string): string[] {
   // attempt to fetch submodule objects and block on credential prompts in CI —
   // causing an indefinite hang. Deleting first closes that window.
   //
-  // If the restore below fails for a given path, that path stays deleted —
-  // the safe fallback (no attacker-controlled config). A bare `git checkout`
-  // alone wouldn't remove files the PR added, so nuke first.
+  // A bare `git checkout` alone wouldn't remove files the PR added, so nuke first.
+  // If the restore below fails, the run stops and they stay deleted.
   for (const p of SENSITIVE_PATHS) {
     rmSync(p, { recursive: true, force: true });
   }
@@ -627,13 +675,7 @@ export function restoreConfigFromBase(baseBranch: string): string[] {
     let written: Map<string, string>;
     try {
       for (const p of SENSITIVE_PATHS) {
-        try {
-          execFileSync("git", [...KEEP_SPARSE, "checkout", ref, "--", p], {
-            stdio: "pipe",
-          });
-        } catch {
-          // Path doesn't exist on base — it stays deleted.
-        }
+        checkOutPath(ref, baseBranch, p);
       }
       written = filtersOf(listSensitive(["ls-tree", "-r", "--name-only", ref]));
     } finally {
