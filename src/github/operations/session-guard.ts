@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "fs";
 import { homedir } from "os";
-import { dirname, isAbsolute, join, resolve } from "path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
 
 // The action itself writes to some after the session. A session may write to one that
 // keeps its writes, but not put a link in its place.
@@ -148,6 +148,48 @@ function filesLaterStepsTrust(): TrackedFile[] {
     seen.add(absolute);
     return true;
   });
+}
+
+function holdsWorkspace(directory: string): boolean {
+  let resolved = directory;
+  try {
+    // The CLI applies a rule to where links lead, and the cwd has its links resolved.
+    resolved = realpathSync(directory);
+  } catch {
+    // It doesn't exist yet
+  }
+  const path = relative(resolved, process.cwd());
+  // On Windows, the path to another drive is absolute.
+  return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+}
+
+/** The form that Claude Code's permission rules take for an absolute path. */
+function toRulePath(directory: string): string {
+  const path =
+    sep === "\\"
+      ? directory
+          .replaceAll("\\", "/")
+          .replace(/^([a-z]):/i, (_, drive) => `/${drive.toLowerCase()}`)
+      : directory;
+  return `/${path.replace(/[\\*?[\]]/g, "\\$&")}`;
+}
+
+/**
+ * Rules that keep Claude's file tools out of Mix's home directory. Every later mix
+ * command loads the archives and runs the rebar3 kept there. These are rules rather than
+ * files to restore, because a session may install Hex there for later steps to use.
+ */
+export function mixHomeDenyRules(): string[] {
+  const { MIX_ARCHIVES, MIX_HOME, MIX_XDG, XDG_DATA_HOME } = process.env;
+  const home = process.env.HOME || homedir();
+  const xdgHome =
+    MIX_XDG && join(XDG_DATA_HOME || join(home, ".local/share"), "mix");
+  const moved = [MIX_HOME, MIX_ARCHIVES, xdgHome]
+    .flatMap((path) => (path ? [resolve(path)] : []))
+    // A rule for a directory that holds the workspace would stop all edits.
+    .filter((directory) => !holdsWorkspace(directory))
+    .map(toRulePath);
+  return [...new Set(["~/.mix", ...moved])].map((path) => `Edit(${path}/**)`);
 }
 
 function readSnapshot(file: TrackedFile): FileSnapshot {
