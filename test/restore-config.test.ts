@@ -766,6 +766,121 @@ describe("restoreConfigFromBase", () => {
         expect(readRepoFile(SECRET)).toBe("plain text\r\n");
       });
 
+      test.each(["true", "false"])(
+        "looks only at what the filter changes with core.autocrlf=%s",
+        (autocrlf) => {
+          const eol = autocrlf === "true" ? "\r\n" : "\n";
+          git(["config", "filter.same.smudge", "sed s/x/x/"]);
+          setupFilter("same");
+          commitAttributes(".gitattributes", "# none\n");
+          git(["config", "core.autocrlf", autocrlf]);
+
+          restoreConfigFromBase("main");
+          expect(readRepoFile(SECRET)).toBe(`plain text${eol}`);
+
+          git(["config", "filter.same.smudge", "tr a-z A-Z"]);
+          expect(() => restoreConfigFromBase("main")).toThrow(
+            "Use the same filters for these files as main",
+          );
+          expect(existsRepoFile(SECRET)).toBe(false);
+        },
+      );
+
+      test("stops for a filter whose name isn't UTF-8", () => {
+        writeRepoFile(".git/extra", "");
+        const name = Buffer.from("r\xe9t", "latin1");
+        writeFileSync(
+          join(repoDir, ".git/extra"),
+          Buffer.concat([
+            Buffer.from('[filter "'),
+            name,
+            Buffer.from('"]\n\tsmudge = tr n-za-m a-z\n\tclean = cat\n'),
+          ]),
+        );
+        git(["config", "include.path", "extra"]);
+        git(["checkout", "main"]);
+        writeRepoFile(SECRET, "cynva grkg\n");
+        writeFileSync(
+          join(repoDir, ".gitattributes"),
+          Buffer.concat([
+            Buffer.from(".claude/*.md filter="),
+            name,
+            Buffer.from("\n"),
+          ]),
+        );
+        git(["add", SECRET, ".gitattributes"]);
+        git(["commit", "-m", "base filter"]);
+        git(["push", "origin", "main"]);
+        git(["checkout", "-f", "-B", "pr"]);
+        commitAttributes(".gitattributes", "# none\n");
+
+        expect(() => restoreConfigFromBase("main")).toThrow(
+          "Use the same filters for these files as main",
+        );
+        expect(existsRepoFile(SECRET)).toBe(false);
+      });
+
+      test("stops for a filter whose name has = only if it's configured", () => {
+        setupFilter("a=b text eol=crlf");
+        commitAttributes(".gitattributes", "# none\n");
+
+        restoreConfigFromBase("main");
+        expect(readRepoFile(SECRET)).toBe("plain text\r\n");
+
+        git(["config", "filter.a=b.smudge", "tr a-z A-Z"]);
+        expect(() => restoreConfigFromBase("main")).toThrow(
+          "Use the same filters for these files as main",
+        );
+      });
+
+      test("goes on if only git's own conversions change a file", () => {
+        git(["config", "filter.same.smudge", "sed s/x/x/"]);
+        git(["config", "filter.same.required", "true"]);
+        git(["config", "filter.same.clean", "cat"]);
+        setupBase({
+          [HOOK]: SCRIPT,
+          ".gitattributes": `${HOOK} filter=same ident text eol=crlf\n`,
+        });
+        commitAttributes(".gitattributes", "# none\n");
+
+        restoreConfigFromBase("main");
+
+        expect(readRepoFile(HOOK)).toMatch(/\$Id: [0-9a-f]+ \$\r\n/);
+      });
+
+      test("stops in a subdirectory, also with attributes there", () => {
+        const secret = `app/${SECRET}`;
+        setupBase({
+          [HOOK]: SCRIPT,
+          "app/.gitattributes": ".claude/*.md filter=rot text eol=crlf\n",
+          [secret]: "plain text\n",
+          "app/.claude/settings.json": "{}\n",
+        });
+        commitAttributes("app/.gitattributes", "# none\n");
+        process.chdir(join(repoDir, "app"));
+
+        expect(() => restoreConfigFromBase("main")).toThrow(
+          "Use the same filters for these files as main",
+        );
+
+        expect(existsRepoFile(secret)).toBe(false);
+      });
+
+      test("goes on in a subdirectory if the filter changes nothing", () => {
+        git(["config", "filter.same.smudge", "sed s/x/x/"]);
+        setupBase({
+          [HOOK]: SCRIPT,
+          "app/.gitattributes": ".claude/*.md filter=same text eol=crlf\n",
+          [`app/${SECRET}`]: "plain text\n",
+        });
+        commitAttributes("app/.gitattributes", "# none\n");
+        process.chdir(join(repoDir, "app"));
+
+        restoreConfigFromBase("main");
+
+        expect(readRepoFile(`app/${SECRET}`)).toBe("plain text\r\n");
+      });
+
       test("goes on if only line endings differ", () => {
         setupFilter("missing text eol=crlf");
         commitAttributes(".gitattributes", "*.md text eol=crlf\n");

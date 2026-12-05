@@ -351,15 +351,77 @@ const NOT_SECRET = ["unspecified", "unset", "set", "lfs"];
 
 /** Whether git runs a program that can change files as it writes them. */
 function changesFiles(filter: string): boolean {
-  const name = Buffer.from(filter, "latin1").toString();
   return ["smudge", "process"].some((key) => {
     try {
-      const command = gitBytes(["config", "--get", `filter.${name}.${key}`]);
+      const command = gitBytes(["config", "--get", `filter.${filter}.${key}`]);
       return !["", "cat"].includes(command.toString().trim());
     } catch {
       return false;
     }
   });
+}
+
+/**
+ * Whether a filter changed a file, beyond the conversions that git does itself, such
+ * as of line endings. The attributes that it was written with must be in place.
+ */
+function isChangedByFilter(path: string, oid: string, filter: string): boolean {
+  const content = readFileSync(Buffer.from(path, "latin1"));
+  if (content.equals(gitBytes(["cat-file", "blob", oid]))) return false;
+
+  const [name, file] = [filter, path].map((text) => {
+    const bytes = Buffer.from(text, "latin1");
+    // Arguments can't hold other bytes.
+    return bytes.equals(Buffer.from(bytes.toString()))
+      ? bytes.toString()
+      : undefined;
+  });
+  if (name === undefined) return true;
+  if (!changesFiles(name)) return false;
+  // For -c, the name ends at the first "=", so this filter can't be turned off.
+  if (file === undefined || name.includes("=")) return true;
+
+  const prefix = gitBytes(["rev-parse", "--show-prefix"])
+    .toString()
+    .replace(/\r?\n$/, "");
+  const unfiltered = gitBytes([
+    ...["smudge=", "process=", "required=false"].flatMap((setting) => [
+      "-c",
+      `filter.${name}.${setting}`,
+    ]),
+    "cat-file",
+    "--filters",
+    `--path=${prefix}${file}`,
+    oid,
+  ]);
+  return !content.equals(unfiltered);
+}
+
+/**
+ * The restored files that the base branch's filters changed, with their filters. Its
+ * attributes must be in place.
+ */
+function filesChangedByFilters(ref: string): Map<string, string> {
+  const files = listSensitive(["ls-tree", "-r", ref]).flatMap((entry) => {
+    const [info = "", path = ""] = entry.split(/\t(.*)/s);
+    const [mode = "", , oid = ""] = info.split(" ");
+    return mode.startsWith("100") &&
+      lstatSync(Buffer.from(path, "latin1"), {
+        throwIfNoEntry: false,
+      })?.isFile()
+      ? [{ path, oid }]
+      : [];
+  });
+  const filters = filtersOf(files.map(({ path }) => path));
+  return new Map(
+    files.flatMap(({ path, oid }) => {
+      const filter = filters.get(path)!;
+      return !NOT_SECRET.includes(filter) &&
+        isChangedByFilter(path, oid, filter)
+        ? [[path, filter] as const]
+        : [];
+    }),
+  );
 }
 
 /**
@@ -390,43 +452,22 @@ function filtersAfterAdd(paths: string[]): Map<string, string> | undefined {
 }
 
 /**
- * Throws if the base branch's filter changed a restored file, as one that decrypts
- * does, and git could now store that file without the filter.
+ * Throws if git could now store a file that the base branch's filter changed, as one
+ * that decrypts does, without that filter.
  */
-function checkFilters(
-  ref: string,
-  baseBranch: string,
-  written: Map<string, string>,
-): void {
-  const paths = [...written.keys()];
+function checkFilters(baseBranch: string, changed: Map<string, string>): void {
+  const paths = [...changed.keys()];
+  if (paths.length === 0) return;
   const current = filtersOf(paths);
   const states = [current, filtersAfterAdd(paths) ?? current];
-  const unfiltered = new Set(
-    paths.filter((path) => {
-      const filter = written.get(path)!;
-      return (
-        !NOT_SECRET.includes(filter) &&
-        states.some((state) => state.get(path) !== filter) &&
-        changesFiles(filter)
-      );
-    }),
-  );
-  if (unfiltered.size === 0) return;
-
-  for (const entry of listSensitive(["ls-tree", "-r", ref])) {
-    const [info = "", name = ""] = entry.split(/\t(.*)/s);
-    const [mode = "", , oid = ""] = info.split(" ");
-    const path = Buffer.from(name, "latin1");
-    if (
-      unfiltered.has(name) &&
-      mode.startsWith("100") &&
-      lstatSync(path, { throwIfNoEntry: false })?.isFile() &&
-      !readFileSync(path).equals(gitBytes(["cat-file", "blob", oid]))
-    ) {
-      throw new Error(
-        `The pull request's .gitattributes has other filters for Claude's config than ${baseBranch}, so a commit could store that config unfiltered. Use the same filters for these files as ${baseBranch}, for example by updating the pull request.`,
-      );
-    }
+  if (
+    paths.some((path) =>
+      states.some((state) => state.get(path) !== changed.get(path)),
+    )
+  ) {
+    throw new Error(
+      `The pull request's .gitattributes has other filters for Claude's config than ${baseBranch}, so a commit could store that config unfiltered. Use the same filters for these files as ${baseBranch}, for example by updating the pull request.`,
+    );
   }
 }
 
@@ -460,7 +501,8 @@ function checkOutPath(ref: string, baseBranch: string, path: string): void {
     execFileSync(
       "git",
       [...KEEP_SPARSE, ...config, "checkout", ref, "--", path],
-      { stdio: "pipe" },
+      // Filters can write a lot.
+      { stdio: "pipe", maxBuffer: Infinity },
     );
   try {
     checkOut();
@@ -579,6 +621,7 @@ function unstageSensitivePaths(hasRemovedEntries: boolean): void {
   try {
     execFileSync("git", ["reset", "--", ...SENSITIVE_PATHS], {
       stdio: "pipe",
+      maxBuffer: Infinity,
     });
   } catch {
     // Nothing was staged, or paths don't exist on HEAD — either is fine. But a
@@ -672,12 +715,12 @@ export function restoreConfigFromBase(baseBranch: string): string[] {
   const ref = `refs/remotes/origin/${baseBranch}`;
   const { removed, putBack } = useAttributesFrom(ref);
   try {
-    let written: Map<string, string>;
+    let changed: Map<string, string>;
     try {
       for (const p of SENSITIVE_PATHS) {
         checkOutPath(ref, baseBranch, p);
       }
-      written = filtersOf(listSensitive(["ls-tree", "-r", "--name-only", ref]));
+      changed = filesChangedByFilters(ref);
     } finally {
       try {
         putBack();
@@ -685,7 +728,7 @@ export function restoreConfigFromBase(baseBranch: string): string[] {
         unstageSensitivePaths(removed.length > 0);
       }
     }
-    checkFilters(ref, baseBranch, written);
+    checkFilters(baseBranch, changed);
   } catch (error) {
     // The run stops, but a later step could still commit what a filter decrypted.
     for (const p of SENSITIVE_PATHS) {
