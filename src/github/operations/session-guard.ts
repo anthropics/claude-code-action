@@ -176,20 +176,32 @@ function toRulePath(directory: string): string {
 
 /**
  * Rules that keep Claude's file tools out of Mix's home directory. Every later mix
- * command loads the archives and runs the rebar3 kept there. These are rules rather than
- * files to restore, because a session may install Hex there for later steps to use.
+ * command loads the archives and config.exs and runs the rebar3 kept there. These are
+ * rules rather than files to restore, because a session may install Hex there for later
+ * steps to use.
  */
 export function mixHomeDenyRules(): string[] {
-  const { MIX_ARCHIVES, MIX_HOME, MIX_XDG, XDG_DATA_HOME } = process.env;
-  const home = process.env.HOME || homedir();
-  const xdgHome =
-    MIX_XDG && join(XDG_DATA_HOME || join(home, ".local/share"), "mix");
-  const moved = [MIX_HOME, MIX_ARCHIVES, xdgHome]
+  const { env } = process;
+  const home = env.HOME || homedir();
+  // With MIX_XDG, the config has a directory of its own.
+  const xdgHomes = env.MIX_XDG
+    ? [
+        join(env.XDG_DATA_HOME || join(home, ".local/share"), "mix"),
+        join(env.XDG_CONFIG_HOME || join(home, ".config"), "mix"),
+      ]
+    : [];
+  const moved = [env.MIX_HOME, env.MIX_ARCHIVES, ...xdgHomes]
     .flatMap((path) => (path ? [resolve(path)] : []))
     // A rule for a directory that holds the workspace would stop all edits.
     .filter((directory) => !holdsWorkspace(directory))
     .map(toRulePath);
-  return [...new Set(["~/.mix", ...moved])].map((path) => `Edit(${path}/**)`);
+  const rules = ["~/.mix", ...moved].map((path) => `Edit(${path}/**)`);
+  // Mix looks up a bare name on PATH.
+  const rebar3 = env.MIX_REBAR3;
+  if (rebar3 && isAbsolute(rebar3) && !holdsWorkspace(rebar3)) {
+    rules.push(`Edit(${toRulePath(resolve(rebar3))})`);
+  }
+  return [...new Set(rules)];
 }
 
 function readSnapshot(file: TrackedFile): FileSnapshot {

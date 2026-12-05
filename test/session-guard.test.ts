@@ -38,6 +38,7 @@ const KEYS = [
   "XDG_CONFIG_HOME",
   "MIX_ARCHIVES",
   "MIX_HOME",
+  "MIX_REBAR3",
   "MIX_XDG",
   "XDG_DATA_HOME",
   "GIT_CONFIG_GLOBAL",
@@ -681,9 +682,27 @@ describe("session guard", () => {
       expect(mixHomeDenyRules()).toEqual([
         "Edit(~/.mix/**)",
         `Edit(/${join(dir, "home", ".local/share/mix")}/**)`,
+        `Edit(/${join(dir, "home", ".config/mix")}/**)`,
       ]);
       process.env.XDG_DATA_HOME = "/data";
-      expect(mixHomeDenyRules()).toContain("Edit(//data/mix/**)");
+      process.env.XDG_CONFIG_HOME = "/config";
+      expect(mixHomeDenyRules()).toEqual([
+        "Edit(~/.mix/**)",
+        "Edit(//data/mix/**)",
+        "Edit(//config/mix/**)",
+      ]);
+    });
+
+    test("covers the rebar3 that MIX_REBAR3 names", () => {
+      process.env.MIX_REBAR3 = "/opt/tools/rebar3";
+      expect(mixHomeDenyRules()).toEqual([
+        "Edit(~/.mix/**)",
+        "Edit(//opt/tools/rebar3)",
+      ]);
+      for (const value of ["rebar3", process.cwd()]) {
+        process.env.MIX_REBAR3 = value;
+        expect(mixHomeDenyRules()).toEqual(["Edit(~/.mix/**)"]);
+      }
     });
 
     test("leaves out a directory that holds the workspace", () => {
