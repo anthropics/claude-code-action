@@ -253,7 +253,7 @@ export async function prepareTagMode({
   // Append user's claude_args (which may have more --mcp-config flags, or another
   // --permission-mode, where the last one wins)
   if (userClaudeArgs) {
-    claudeArgs += ` ${userClaudeArgs}`;
+        claudeArgs += `\n${userClaudeArgs}`;
   }
 
   return {
