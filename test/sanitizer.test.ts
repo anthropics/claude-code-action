@@ -560,6 +560,16 @@ describe("sanitizeContent strips text GitHub hides (#2147)", () => {
     expect(sanitized).toContain("Visible intro.");
   });
 
+  it("removes an unclosed comment opened inside a blockquote", () => {
+    // The comment is hidden until the blockquote ends; text after the
+    // blockquote is visible again.
+    const input = `> <!-- ${PAYLOAD}\n> still hidden\n\nVisible after.`;
+    const sanitized = sanitizeContent(input);
+    expect(sanitized).not.toContain(PAYLOAD);
+    expect(sanitized).not.toContain("still hidden");
+    expect(sanitized).toContain("Visible after.");
+  });
+
   it("removes link reference definitions used as comments", () => {
     const input = `Visible text.\n\n[//]: # (${PAYLOAD})\n`;
     const sanitized = sanitizeContent(input);
@@ -609,6 +619,24 @@ describe("sanitizeContent keeps visible look-alikes (#2147)", () => {
   it("keeps a footnote definition that is referenced", () => {
     const input = "See note[^1].\n\n[^1]: The visible footnote text.\n";
     expect(sanitizeContent(input)).toContain("The visible footnote text.");
+  });
+
+  it("keeps text after a blockquote whose comment never closed", () => {
+    // A later `-->` outside the blockquote is plain text, not a terminator.
+    const input = "> <!-- hidden\n\nThis stays visible -->";
+    expect(sanitizeContent(input)).toContain("This stays visible");
+  });
+
+  it("keeps a link reference definition that a link uses, minus its title", () => {
+    const input = `See [the docs][docs].\n\n[docs]: https://example.com "hidden tooltip"`;
+    const sanitized = sanitizeContent(input);
+    expect(sanitized).toContain("[docs]: https://example.com");
+    expect(sanitized).not.toContain("hidden tooltip");
+  });
+
+  it("keeps a bracketed line inside a paragraph, which is not a definition", () => {
+    const input = "Some text\n[note]: this line is part of the paragraph";
+    expect(sanitizeContent(input)).toBe(input);
   });
 
   it("keeps `<!--` in the middle of a paragraph, which renders as text", () => {
