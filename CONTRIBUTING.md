@@ -7,9 +7,9 @@ Thank you for your interest in contributing to Claude Code Action! This document
 ### Prerequisites
 
 - [Bun](https://bun.sh/) runtime
-- [Docker](https://www.docker.com/) (for running GitHub Actions locally)
-- [act](https://github.com/nektos/act) (installed automatically by our test script)
 - An Anthropic API key (for testing)
+
+To run GitHub Actions workflows locally, also install [Docker](https://www.docker.com/) and [act](https://github.com/nektos/act#installation). The Bun unit test command does not install `act`.
 
 ### Setup
 
