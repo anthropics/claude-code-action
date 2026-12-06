@@ -55,6 +55,20 @@ For `workflow_run` events, the action checks the repository access of the actor 
 
 This is general guidance for these event types — see [GitHub's documentation](https://securitylab.github.com/research/github-actions-preventing-pwn-requests/).
 
+### Subprocess credential scrubbing without non-write-user mode
+
+`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` can be enabled independently of `allowed_non_write_users`. This is useful when a trusted maintainer starts a run that still inspects or executes fork-authored code:
+
+```yaml
+- uses: anthropics/claude-code-action@v1
+  env:
+    CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+```
+
+When the variable is unset, the action enables the scrub automatically for `allowed_non_write_users`; an explicit workflow or job value takes precedence. Set it to `0` to opt out. On Linux, Claude Code requires `bubblewrap` and `socat` for this isolation. The action's automatic installation step runs for `allowed_non_write_users`, so workflows that enable the variable independently must ensure both packages are available on self-hosted runners.
+
+The scrub is best-effort and does not replace minimal workflow permissions, the checkout isolation above, or review of commands that can execute untrusted code.
+
 ### Which files come from the base branch on pull requests
 
 When the action runs against a pull request, it restores a fixed list of Claude configuration paths from the PR base branch before starting Claude: `.claude/`, `.mcp.json`, `.claude.json`, `.gitmodules`, `.ripgreprc`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, and `.husky/`. Paths in that list that do not exist on the base branch are removed, and the PR-authored versions are kept under `.claude-pr/` for reference only. The restored files are written with the base branch's `.gitattributes`. The run stops if one of that branch's filters, other than Git LFS, changes a restored file (for example by decrypting it) and the pull request's `.gitattributes` gives the file another filter or none, because a commit could then store it unfiltered. The restored files are removed first. To go on, use the same filter for the file in the pull request, for example by updating it.
