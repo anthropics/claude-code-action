@@ -346,8 +346,8 @@ function filtersOf(
   );
 }
 
-// Git LFS keeps large files elsewhere, so what it writes isn't secret.
-const NOT_SECRET = ["unspecified", "unset", "set", "lfs"];
+// What check-attr prints if a file has no filter, and also if its filter has that name.
+const MAYBE_NO_FILTER = ["unspecified", "unset", "set"];
 
 /** Whether git runs a program that can change files as it writes them. */
 function changesFiles(filter: string): boolean {
@@ -413,11 +413,15 @@ function filesChangedByFilters(ref: string): Map<string, string> {
       : [];
   });
   const filters = filtersOf(files.map(({ path }) => path));
+  // Git LFS keeps large files elsewhere, so what it writes isn't secret.
+  const notSecret = [
+    "lfs",
+    ...MAYBE_NO_FILTER.filter((name) => !changesFiles(name)),
+  ];
   return new Map(
     files.flatMap(({ path, oid }) => {
       const filter = filters.get(path)!;
-      return !NOT_SECRET.includes(filter) &&
-        isChangedByFilter(path, oid, filter)
+      return !notSecret.includes(filter) && isChangedByFilter(path, oid, filter)
         ? [[path, filter] as const]
         : [];
     }),
@@ -458,6 +462,14 @@ function filtersAfterAdd(paths: string[]): Map<string, string> | undefined {
 function checkFilters(baseBranch: string, changed: Map<string, string>): void {
   const paths = [...changed.keys()];
   if (paths.length === 0) return;
+  const unclear = MAYBE_NO_FILTER.find((name) =>
+    [...changed.values()].includes(name),
+  );
+  if (unclear) {
+    throw new Error(
+      `${baseBranch} uses a filter named "${unclear}" for Claude's config. Git reports that name for files without a filter too, so this can't check that a commit would use the filter. Give the filter another name.`,
+    );
+  }
   const current = filtersOf(paths);
   const states = [current, filtersAfterAdd(paths) ?? current];
   if (

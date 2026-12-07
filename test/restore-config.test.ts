@@ -727,6 +727,47 @@ describe("restoreConfigFromBase", () => {
         expect(existsRepoFile(SECRET)).toBe(false);
       });
 
+      describe.each(["set", "unset", "unspecified"])(
+        "with a filter named %s",
+        (name) => {
+          beforeEach(() => {
+            git(["config", `filter.${name}.smudge`, "tr n-za-m a-z"]);
+            git(["config", `filter.${name}.clean`, "tr a-z n-za-m"]);
+          });
+
+          test.each([
+            `.claude/*.md filter=${name}\n# changed\n`,
+            "# none\n",
+            ".claude/*.md filter\n",
+            ".claude/*.md -filter\n",
+          ])("stops if the base branch uses it and the PR has %j", (pr) => {
+            setupFilter(name);
+            commitAttributes(".gitattributes", pr);
+
+            expect(() => restoreConfigFromBase("main")).toThrow(
+              `main uses a filter named "${name}"`,
+            );
+
+            expect(existsRepoFile(SECRET)).toBe(false);
+          });
+
+          test.each(["filter", "-filter", "!filter"])(
+            "goes on if the base branch has %s",
+            (attribute) => {
+              setupBase({
+                [HOOK]: SCRIPT,
+                ".gitattributes": `.claude/*.md ${attribute} text eol=crlf\n`,
+                [SECRET]: "plain text\n",
+              });
+
+              restoreConfigFromBase("main");
+
+              expect(readRepoFile(SECRET)).toBe("plain text\r\n");
+            },
+          );
+        },
+      );
+
       test("leaves nothing behind if another step fails", () => {
         setupFilter();
         writeRepoFile("CLAUDE.md", "pr\n");
