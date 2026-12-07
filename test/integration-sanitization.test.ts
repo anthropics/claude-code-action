@@ -62,7 +62,9 @@ Direction override test: ‮reversed‬ text should be normalized.`;
       "The implementation should follow our standard patterns",
     );
     expect(result).toContain("Hidden encoded content");
-    expect(result).toContain('<input type="text" />');
+    // GitHub drops the input tag, and its attributes are not shown.
+    expect(result).not.toContain("<input");
+    expect(result).not.toContain("search placeholder");
   });
 
   it("should sanitize GitHub comments preserving discussion flow", () => {

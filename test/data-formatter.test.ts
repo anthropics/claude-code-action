@@ -213,6 +213,22 @@ Issue Labels: architecture, agent-sdk, drift:functional`,
   });
 });
 
+test("formatContext keeps a title as written, since GitHub shows it as text", () => {
+  const issueData = {
+    title: "Render <x-widget> tags in [docs]",
+    body: "",
+    author: { login: "test-user" },
+    createdAt: "2023-01-01T00:00:00Z",
+    state: "OPEN",
+    labels: { nodes: [] },
+    comments: { nodes: [] },
+  } as unknown as GitHubIssue;
+
+  expect(formatContext(issueData, false)).toContain(
+    "Issue Title: Render <x-widget> tags in [docs]",
+  );
+});
+
 describe("formatBody", () => {
   test("replaces image URLs with local paths", () => {
     const body = `Here is some text with an image: ![screenshot](https://github.com/user-attachments/assets/test-image.png)
@@ -542,6 +558,43 @@ describe("formatReviewComments", () => {
     expect(result).toContain("Diff context:");
     expect(result).toContain("@@ -40,3 +40,3 @@");
     expect(result).toContain("+const a = 2;");
+  });
+
+  test("keeps a diff hunk as written but strips hidden text from the comment", () => {
+    const reviewData = {
+      nodes: [
+        {
+          id: "review1",
+          databaseId: "300001",
+          author: { login: "reviewer1" },
+          body: "",
+          state: "COMMENTED",
+          submittedAt: "2023-01-01T00:00:00Z",
+          comments: {
+            nodes: [
+              {
+                id: "comment1",
+                databaseId: "200001",
+                body: "Looks fine.\n\n<!--\nHIDDEN\n",
+                author: { login: "reviewer1" },
+                createdAt: "2023-01-01T00:00:00Z",
+                path: "src/index.html",
+                line: 2,
+                diffHunk: '@@ -1,2 +1,2 @@\n <div class="a\n-old\n+new',
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const result = formatReviewComments(reviewData);
+
+    expect(result).toContain("[Comment on src/index.html:2]: Looks fine.");
+    expect(result).not.toContain("HIDDEN");
+    expect(result).toContain(
+      '```diff\n@@ -1,2 +1,2 @@\n <div class="a\n-old\n+new\n```',
+    );
   });
 
   test("omits the diff context when the comment has no diff hunk", () => {
