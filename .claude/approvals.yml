@@ -11,10 +11,17 @@ rules:
           claude: approves
           seats: [{ count: 1, from: anthropics/core-apps }]
 
-  - purpose: "A change to the review rules or the workflows takes two people."
+  - purpose: "A change to the review rules, the workflows or Claude's own config takes two people."
     paths:
       - "**/.claude/**"
+      - "**/.claude.json"
       - "**/.github/**"
+      - "**/.gitmodules"
+      - "**/.husky/**"
+      - "**/.mcp.json"
+      - "**/.ripgreprc"
+      - "**/AGENTS.md"
+      - "**/CLAUDE.local.md"
       - "**/CLAUDE.md"
       - "**/CODEOWNERS"
       - "**/REVIEW.md"
