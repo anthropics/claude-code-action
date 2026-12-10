@@ -21,14 +21,19 @@ import { join } from "path";
 import {
   clearSessionState,
   disableGitPrograms,
+  hideOriginToken,
   mixHomeDenyRules,
   pinPushBranch,
   pinRestoredPaths,
   prepareGitForSession,
   snapshotSessionFiles,
+  tokenFileDenyRules,
 } from "../src/github/operations/session-guard";
 
 const KEYS = [
+  "CLAUDE_ACTION_GIT_TOKEN",
+  "GH_TOKEN",
+  "RUNNER_TEMP",
   "GITHUB_ACTION_PATH",
   "GITHUB_ENV",
   "GITHUB_OUTPUT",
@@ -692,6 +697,131 @@ describe("session guard", () => {
         process.env.MIX_HOME = path;
         expect(mixHomeDenyRules()).toEqual(["Edit(~/.mix/**)"]);
       }
+    });
+  });
+
+  describe("tokenFileDenyRules", () => {
+    test("covers the identity token's directory and checkout's credentials", () => {
+      process.env.RUNNER_TEMP = "/runner/_temp";
+      expect(tokenFileDenyRules("/runner/_temp/wif/identity-token")).toEqual([
+        "Read(//runner/_temp/wif/**)",
+        "Read(//runner/_temp/git-credentials-*.config)",
+      ]);
+    });
+
+    test("leaves out what isn't there", () => {
+      expect(tokenFileDenyRules(undefined)).toEqual([]);
+    });
+
+    test("covers where a link leads too", () => {
+      const real = realpathSync(dir);
+      mkdirSync(join(real, "temp"));
+      symlinkSync(join(real, "temp"), join(real, "link"));
+      process.env.RUNNER_TEMP = join(real, "link");
+      expect(tokenFileDenyRules(undefined)).toEqual([
+        `Read(/${real}/link/git-credentials-*.config)`,
+        `Read(/${real}/temp/git-credentials-*.config)`,
+      ]);
+    });
+  });
+
+  describe("hideOriginToken", () => {
+    const TOKEN_URL =
+      "https://x-access-token:the-token@example.com:8443/o/r.git";
+    const config = () =>
+      readFileSync(join(dir, "repo", ".git", "config"), "utf8");
+    const fill = (username: string, env: Record<string, string> = {}) =>
+      execFileSync("git", ["credential", "fill"], {
+        encoding: "utf8",
+        input: `protocol=https\nhost=example.com:8443\n${username}\n`,
+        stdio: ["pipe", "pipe", "ignore"],
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", ...env },
+      });
+
+    beforeEach(() => {
+      git("remote", "add", "origin", TOKEN_URL);
+      git(
+        "config",
+        "--global",
+        "credential.helper",
+        "!f() { echo username=someone; echo password=other; }; f",
+      );
+    });
+
+    test("keeps the token out of the config, and gives it to git", () => {
+      hideOriginToken("the-token");
+      expect(config()).not.toContain("the-token");
+      expect(git("config", "remote.origin.url").trim()).toBe(
+        "https://x-access-token@example.com:8443/o/r.git",
+      );
+      expect(fill("username=x-access-token\n")).toContain(
+        "password=the-token\n",
+      );
+    });
+
+    test("gives git GH_TOKEN where the session's own variable is removed", () => {
+      hideOriginToken("the-token");
+      expect(
+        fill("username=x-access-token\n", {
+          CLAUDE_ACTION_GIT_TOKEN: "",
+          GH_TOKEN: "gh-token",
+        }),
+      ).toContain("password=gh-token\n");
+    });
+
+    test("leaves other URLs on the server to the credentials set for them", () => {
+      hideOriginToken("the-token");
+      expect(fill("")).toContain("password=other\n");
+    });
+
+    test("gives the token to a submodule with a URL relative to origin's", () => {
+      hideOriginToken("the-token");
+      process.chdir(dir);
+      expect(fill("username=x-access-token\n")).toContain(
+        "password=the-token\n",
+      );
+    });
+
+    test("works in a bare repository", () => {
+      const bare = join(dir, "bare.git");
+      git("init", "-q", "--bare", bare);
+      git("-C", bare, "config", "remote.origin.url", TOKEN_URL);
+      process.chdir(bare);
+      hideOriginToken("the-token");
+      expect(readFileSync(join(bare, "config"), "utf8")).not.toContain(
+        "the-token",
+      );
+    });
+
+    test("is undone after the session", () => {
+      const before = config();
+      const globalConfig = join(dir, "home", ".gitconfig");
+      const globalBefore = readFileSync(globalConfig, "utf8");
+      const restore = snapshotSessionFiles(() => hideOriginToken("the-token"));
+      expect(config()).not.toContain("the-token");
+      restore();
+      expect(config()).toBe(before);
+      expect(readFileSync(globalConfig, "utf8")).toBe(globalBefore);
+      expect(warnings()).toEqual([]);
+    });
+
+    test.each([
+      "https://x-access-token:their-token@example.com/o/r.git",
+      "https://x-access-token@example.com/o/r.git",
+      "git@example.com:o/r.git",
+    ])("leaves another URL alone (%s)", (url) => {
+      git("remote", "set-url", "origin", url);
+      const before = config();
+      hideOriginToken("the-token");
+      expect(config()).toBe(before);
+    });
+
+    test("does nothing without an origin", () => {
+      git("remote", "remove", "origin");
+      const before = config();
+      hideOriginToken("the-token");
+      expect(config()).toBe(before);
+      expect(warnings()).toEqual([]);
     });
   });
 });
