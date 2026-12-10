@@ -549,14 +549,17 @@ export function hideOriginToken(githubToken: string): void {
   const key = `credential.${url.origin.replace("//", `//${url.username}@`)}.helper`;
   const helper =
     '!f() { t="${CLAUDE_ACTION_GIT_TOKEN:-$GH_TOKEN}"; [ "$1" != get ] || [ -z "$t" ] || echo "password=$t"; }; f';
-  // Globally too, for submodules whose URL is relative to origin's.
+  const addHelper = (scope: string) =>
+    gitOutput("config", scope, "--replace-all", key, "") !== null &&
+    gitOutput("config", scope, "--add", key, helper) !== null;
   const isHidden =
-    ["--local", "--global"].every(
-      (scope) =>
-        gitOutput("config", scope, "--replace-all", key, "") !== null &&
-        gitOutput("config", scope, "--add", key, helper) !== null,
-    ) && gitOutput("config", "--local", "remote.origin.url", url.href) !== null;
+    addHelper("--local") &&
+    gitOutput("config", "--local", "remote.origin.url", url.href) !== null;
   if (!isHidden) {
     core.warning("Could not take the GitHub token out of git's config");
+  }
+  // Submodules whose URL is relative to origin's need it too.
+  if (!addHelper("--global")) {
+    core.warning("Could not give git the GitHub token for submodules");
   }
 }

@@ -782,6 +782,13 @@ describe("session guard", () => {
       );
     });
 
+    test("keeps the token out even where global config can't be written", () => {
+      process.env.GIT_CONFIG_GLOBAL = join(dir, "missing", "config");
+      hideOriginToken("the-token");
+      expect(config()).not.toContain("the-token");
+      expect(warnings()).toHaveLength(1);
+    });
+
     test("works in a bare repository", () => {
       const bare = join(dir, "bare.git");
       git("init", "-q", "--bare", bare);
