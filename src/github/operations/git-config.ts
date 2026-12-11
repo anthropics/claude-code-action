@@ -6,6 +6,7 @@
  */
 
 import { $ } from "bun";
+import { spawnSync } from "child_process";
 import { mkdir, writeFile, rm } from "fs/promises";
 import { join } from "path";
 import { homedir } from "os";
@@ -13,6 +14,10 @@ import type { GitHubContext } from "../context";
 import { GITHUB_SERVER_URL } from "../api/config";
 
 const SSH_SIGNING_KEY_PATH = join(homedir(), ".ssh", "claude_signing_key");
+
+// Captures the pre-action `remote.origin.url` before replaceCheckoutCredentials
+// rewrites it, so cleanup can restore the exact URL actions/checkout set up.
+let savedOrigin: { url: string; cwd: string } | undefined;
 
 type GitUser = {
   login: string;
@@ -105,6 +110,20 @@ export async function replaceCheckoutCredentials(
       : "No existing authentication headers to remove",
   );
 
+  // Record the exact pre-action origin URL (e.g. actions/checkout sets it
+  // without a .git suffix or credentials) before rewriting it.
+  const cwd = process.cwd();
+  let previousOriginUrl: string | undefined;
+  if (!savedOrigin || savedOrigin.cwd !== cwd) {
+    try {
+      previousOriginUrl = (
+        await $`git config --local --get remote.origin.url`.text()
+      ).trim();
+    } catch {
+      // No local remote.origin.url configured.
+    }
+  }
+
   if (process.env.ALLOWED_NON_WRITE_USERS || context.inputs.allowedBots) {
     // When processing content from non-write users, use a credential helper
     // instead of embedding the token in the remote URL. Allowed bots count too:
@@ -149,6 +168,33 @@ export async function replaceCheckoutCredentials(
     const remoteUrl = `https://x-access-token:${githubToken}@${serverUrl.host}/${context.repository.owner}/${context.repository.repo}.git`;
     await $`git remote set-url origin ${remoteUrl}`;
     console.log("✓ Updated remote URL with authentication token");
+  }
+
+  if (previousOriginUrl && (!savedOrigin || savedOrigin.cwd !== cwd)) {
+    savedOrigin = { url: previousOriginUrl, cwd };
+  }
+}
+
+/**
+ * Restore `remote.origin.url` to the exact value it had before
+ * `replaceCheckoutCredentials` rewrote it. No-op if the action never rewrote
+ * `origin`.
+ */
+export function restoreOriginUrl(): void {
+  if (!savedOrigin) return;
+  const { url, cwd } = savedOrigin;
+  savedOrigin = undefined;
+  const result = spawnSync("git", ["remote", "set-url", "origin", url], {
+    cwd,
+    stdio: "pipe",
+    env: { ...process.env },
+  });
+  if (result.status !== 0) {
+    const detail =
+      result.stderr?.toString().trim() ||
+      result.error?.message ||
+      `exit ${result.status}`;
+    console.error(`Failed to restore origin remote URL: ${detail}`);
   }
 }
 
