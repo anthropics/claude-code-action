@@ -1,0 +1,290 @@
+import { describe, expect, it } from "bun:test";
+import { githubHtmlToText } from "../src/github/utils/html-to-text";
+
+// Hand-written HTML modelled on what GitHub renders for issues and comments.
+describe("githubHtmlToText", () => {
+  it("keeps text, links and inline code, and drops emphasis marks", () => {
+    expect(
+      githubHtmlToText(
+        '<p>See <a href="https://example.com">the docs</a> and <code>Array&lt;string&gt;</code>, <strong>now</strong>.</p>',
+      ),
+    ).toBe("See [the docs](https://example.com) and `Array<string>`, now.");
+  });
+
+  it("turns a highlighted code block back into a fence", () => {
+    const html =
+      '<div class="highlight highlight-source-ts notranslate position-relative overflow-auto" dir="auto"><pre><span class="pl-k">const</span> <span class="pl-s1">o</span> <span class="pl-c1">=</span> <span class="pl-kos">{</span> <span class="pl-kos">[</span><span class="pl-s1">key</span><span class="pl-kos">]</span>: <span class="pl-s1">value</span> <span class="pl-kos">}</span><span class="pl-kos">;</span></pre></div>';
+    expect(githubHtmlToText(html)).toBe(
+      "```ts\nconst o = { [key]: value };\n```",
+    );
+  });
+
+  it("keeps code blocks as written, even with a fence inside", () => {
+    expect(
+      githubHtmlToText(
+        "<pre><code>```\na\n\n\nb  \n```\nc\n\n\nd\n</code></pre>",
+      ),
+    ).toBe("````\n```\na\n\n\nb  \n```\nc\n\n\nd\n````");
+  });
+
+  it("leaves out elements that aren't shown as page text", () => {
+    expect(
+      githubHtmlToText(
+        '<p>a<span hidden>b</span><span class="sr-only">c</span><noscript>d</noscript><ruby>e<rp>(</rp><rt>f</rt><rp>)</rp></ruby></p>',
+      ),
+    ).toBe("aef");
+  });
+
+  it("keeps blank lines inside a code block", () => {
+    expect(githubHtmlToText("<pre><code>a\n\n\nb\n</code></pre>")).toBe(
+      "```\na\n\n\nb\n```",
+    );
+  });
+
+  it("keeps strikethrough and reads newlines in the HTML as spaces", () => {
+    expect(githubHtmlToText("<p>do <del>not</del>\nmerge</p>")).toBe(
+      "do ~~not~~ merge",
+    );
+    expect(githubHtmlToText("<p>a&#13;b&#13;&#10;c</p>")).toBe("a b c");
+  });
+
+  it("leaves out the token in a signed image URL", () => {
+    expect(
+      githubHtmlToText(
+        '<p><img src="https://private-user-images.githubusercontent.com/1/2-a.png?jwt=secret"></p>',
+      ),
+    ).toBe("![](https://private-user-images.githubusercontent.com/1/2-a.png)");
+  });
+
+  it("drops heading anchors and keeps the heading", () => {
+    expect(
+      githubHtmlToText(
+        '<div class="markdown-heading" dir="auto"><h2 tabindex="-1" class="heading-element" dir="auto">Steps</h2><a id="user-content-steps" class="anchor" aria-label="Permalink: Steps" href="#steps"><svg class="octicon octicon-link"><path d="M0"></path></svg></a></div>',
+      ),
+    ).toBe("## Steps");
+  });
+
+  it("keeps mentions and issue numbers as their text", () => {
+    expect(
+      githubHtmlToText(
+        '<p><a class="user-mention notranslate" href="https://github.com/octocat">@octocat</a> and <a class="team-mention notranslate" href="https://github.com/orgs/o/teams/t">@o/t</a> see <a class="issue-link js-issue-link" href="https://github.com/o/r/issues/1">#1</a></p>',
+      ),
+    ).toBe("@octocat and @o/t see #1");
+  });
+
+  it("keeps the target of other links whose text starts with @ or #", () => {
+    expect(
+      githubHtmlToText(
+        '<p><a class="issue-link js-issue-link" href="https://github.com/o/r/issues/2#issuecomment-99">#2 (comment)</a> <a href="https://www.npmjs.com/package/@types/node">@types/node</a> <a href="https://example.com/b">#readme</a></p>',
+      ),
+    ).toBe(
+      "[#2 (comment)](https://github.com/o/r/issues/2#issuecomment-99) [@types/node](https://www.npmjs.com/package/@types/node) [#readme](https://example.com/b)",
+    );
+  });
+
+  it("writes a link or image URL in one piece on one line", () => {
+    expect(
+      githubHtmlToText(
+        '<p><a href="https://example.com/a&lt;b&gt;&#10;c d(e)">x</a> <img src="https://example.com/i&#13;j.png"></p>',
+      ),
+    ).toBe(
+      "[x](https://example.com/a%3Cb%3E%0Ac%20d%28e%29) ![](https://example.com/i%0Dj.png)",
+    );
+  });
+
+  it("leaves out the token in a signed URL that a link points to", () => {
+    expect(
+      githubHtmlToText(
+        '<p><a href="https://private-user-images.githubusercontent.com/1/2-a.png?jwt=secret">file</a></p>',
+      ),
+    ).toBe(
+      "[file](https://private-user-images.githubusercontent.com/1/2-a.png)",
+    );
+  });
+
+  it("marks checked and unchecked task list items", () => {
+    expect(
+      githubHtmlToText(
+        '<ul><li><input type="checkbox" checked> done</li><li><input type="checkbox"> todo</li></ul>',
+      ),
+    ).toBe("- [x]  done\n- [ ]  todo");
+  });
+
+  it("writes lists, task lists, quotes and tables", () => {
+    const html =
+      '<ul class="contains-task-list"><li class="task-list-item"><input type="checkbox" class="task-list-item-checkbox" checked="" disabled=""> done</li><li>next</li></ul><blockquote><p>quoted</p></blockquote><table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>';
+    expect(githubHtmlToText(html)).toBe(
+      "- [x]  done\n- next\n\n> quoted\n\n| a | b |\n| 1 | 2 |",
+    );
+  });
+
+  it("maps an uploaded image to the downloaded file", () => {
+    const guid = "0123abcd-0000-4000-8000-0123456789ab";
+    const html = `<p><a href="https://github.com/user-attachments/assets/${guid}"><img src="https://private-user-images.githubusercontent.com/1/2-${guid}.png?jwt=x" alt="screenshot" style="max-width: 100%;"></a></p>`;
+    const map = new Map([
+      [`https://github.com/user-attachments/assets/${guid}`, "/tmp/img.png"],
+    ]);
+    expect(githubHtmlToText(html, map)).toContain("![](/tmp/img.png)");
+  });
+
+  it("writes a placeholder for a diagram section", () => {
+    const html =
+      '<section class="js-render-needs-enrichment render-needs-enrichment" data-type="mermaid"><div class="js-render-enrichment-target" data-json="{}"><div class="render-plaintext-hidden">graph TD; a--&gt;b</div></div></section><p>after</p>';
+    expect(githubHtmlToText(html)).toBe("[diagram]\n\nafter");
+  });
+
+  it("writes placeholders for inline math and a highlighted Mermaid block", () => {
+    expect(
+      githubHtmlToText(
+        '<p>x <math-renderer class="js-inline-math">$x^2$</math-renderer> y</p><div class="highlight highlight-source-mermaid"><pre>graph TD; a--&gt;b</pre></div>',
+      ),
+    ).toBe("x [math] y\n\n[diagram]");
+  });
+
+  it("fences code that contains backticks", () => {
+    expect(githubHtmlToText("<pre><code>```\nx\n```</code></pre>")).toBe(
+      "````\n```\nx\n```\n````",
+    );
+  });
+
+  it("doesn't grow much with deep nesting", () => {
+    const html =
+      "<blockquote>".repeat(100) +
+      "<p>" +
+      "y<br>".repeat(1000) +
+      "</p>" +
+      "</blockquote>".repeat(100);
+    expect(githubHtmlToText(html).length).toBeLessThan(html.length * 2);
+  });
+
+  it("leaves out a link with nothing shown in it", () => {
+    for (const inside of [
+      "",
+      "\u200B",
+      "\u2800",
+      "\uFFF9",
+      "&#127;",
+      "\uFE0F",
+      "<code></code>",
+      "<del></del>",
+    ]) {
+      expect(
+        githubHtmlToText(
+          `<p>a <a href="https://example.com/x">${inside}</a> b</p>`,
+        ),
+      ).not.toContain("example.com");
+    }
+    expect(
+      githubHtmlToText(
+        '<p><a href="https://example.com/x"><img src="/i.png"></a></p>',
+      ),
+    ).toContain("example.com");
+  });
+
+  it("reads a language only from a code block", () => {
+    expect(githubHtmlToText('<p lang="stl">shown</p>')).toBe("shown");
+    expect(githubHtmlToText('<pre lang="a b"><code>x</code></pre>')).toBe(
+      "```\nx\n```",
+    );
+  });
+
+  it("decodes entities once", () => {
+    expect(githubHtmlToText("<p>&amp;#105;</p>")).toBe("&#105;");
+  });
+
+  it("writes a code block inside another as part of it", () => {
+    const html = "<pre>".repeat(50) + "x" + "</pre>".repeat(50);
+    expect(githubHtmlToText(html)).toBe("```\nx\n```");
+  });
+
+  it("caps the indent of deeply nested lists", () => {
+    const html = "<ul><li>".repeat(20) + "x" + "</li></ul>".repeat(20);
+    expect(githubHtmlToText(html)).toContain("\n        - x");
+    expect(githubHtmlToText(html)).not.toContain("\n          - x");
+  });
+
+  it("marks struck text and keeps a list's first number", () => {
+    expect(githubHtmlToText("<p><strike>old</strike></p>")).toBe("~~old~~");
+    expect(githubHtmlToText('<ol start="0"><li>a</li></ol>')).toBe("0. a");
+  });
+
+  it("matches an image to a download only by its signed URL", () => {
+    const guid = "0123abcd-0000-4000-8000-0123456789ab";
+    const map = new Map([
+      [`https://github.com/user-attachments/assets/${guid}`, "/tmp/img.png"],
+    ]);
+    expect(
+      githubHtmlToText(`<p><img src="/o/r/raw/main/${guid}.png"></p>`, map),
+    ).toBe(`![](/o/r/raw/main/${guid}.png)`);
+  });
+
+  it("keeps the text of an element whose end tag is missing", () => {
+    expect(githubHtmlToText("<p>one <a href='/u'>two")).toBe("one two");
+  });
+
+  it("writes a suggested change as a diff", () => {
+    const cell = (kind: string, code: string) =>
+      `<tr class="border-0"><td class="blob-num blob-num-${kind} text-right" data-line-number="7"></td><td class="border-0 blob-code-inner blob-code-${kind} js-blob-code-${kind}">${code}</td></tr>`;
+    const html = `<p>Use this:</p>
+  <div class="my-2 border rounded-2 js-suggested-changes-blob diff-view js-check-hidden-unicode" id="">
+    <div class="f6 p-2"><div class="flex-auto">
+        Suggested change
+      </div></div>
+    <div itemprop="text" class="blob-wrapper data file"><table class="d-table"><tbody>
+      ${cell("deletion", '\t<span class="pl-k">if</span> (a) {}')}
+      ${cell("addition", '\t<span class="pl-k">if</span> (a &amp;&amp; b) {}')}
+      ${cell("addition", "")}
+    </tbody></table></div>
+    <div class="js-apply-changes"></div>
+  </div><p>after</p>`;
+    expect(githubHtmlToText(html)).toBe(
+      "Use this:\n\nSuggested change\n\n```diff\n-\tif (a) {}\n+\tif (a && b) {}\n+\n```\n\nafter",
+    );
+  });
+
+  it("leaves out the folded part of a comment sent by email", () => {
+    expect(
+      githubHtmlToText(
+        '<div class="email-fragment">shown</div><span class="email-hidden-toggle"><a href="#">…</a></span><div class="email-hidden-reply"><div class="email-quoted-reply">folded</div></div>',
+      ),
+    ).not.toContain("folded");
+  });
+
+  it("marks superscripts and subscripts", () => {
+    expect(
+      githubHtmlToText("<p>10<sup>6</sup> rows of H<sub>2</sub>O</p>"),
+    ).toBe("10^(6) rows of H_(2)O");
+  });
+
+  it("starts a list item's first paragraph on the marker's line", () => {
+    expect(
+      githubHtmlToText(
+        "<ol>\n<li>\n<p>one</p>\n<p>more</p>\n</li>\n<li>\n<p>two</p>\n<ul>\n<li>\n<p>sub</p>\n</li>\n</ul>\n</li>\n</ol>",
+      ),
+    ).toMatch(/^1\.  one\n\s*more\n\s*2\.  two\n\s*-  sub$/);
+  });
+
+  it("keeps the line breaks of text sent by email", () => {
+    expect(
+      githubHtmlToText('<div class="email-fragment">one\ntwo\n\nthree</div>'),
+    ).toBe("one\ntwo\n\nthree");
+  });
+
+  it("leaves out an image too small to see and the link around it", () => {
+    expect(
+      githubHtmlToText(
+        '<p>a<a href="https://example.com/x"><img src="https://example.com/y" width="0" height="20"></a>b</p>',
+      ),
+    ).toBe("ab");
+  });
+
+  it("writes an upload that wasn't downloaded by its permanent URL", () => {
+    const guid = "0123abcd-0000-4000-8000-0123456789ab";
+    const html = `<p><img src="https://private-user-images.githubusercontent.com/1/2-${guid}.png?jwt=x"></p>`;
+    const url = `https://github.com/user-attachments/assets/${guid}`;
+    expect(githubHtmlToText(html)).toBe(`![](${url})`);
+    // The downloader's key keeps the title that Markdown allows after the URL.
+    const map = new Map([[`${url} "a title"`, "/tmp/img.png"]]);
+    expect(githubHtmlToText(html, map)).toBe("![](/tmp/img.png)");
+  });
+});

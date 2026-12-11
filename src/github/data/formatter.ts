@@ -6,7 +6,33 @@ import type {
   GitHubReview,
 } from "../types";
 import type { GitHubFileWithSHA } from "./fetcher";
-import { sanitizeContent } from "../utils/sanitizer";
+import {
+  redactGitHubTokens,
+  sanitizeContent,
+  stripInvisibleCharacters,
+} from "../utils/sanitizer";
+import { githubHtmlToText } from "../utils/html-to-text";
+
+// Text for the prompt from what GitHub displays. Without GitHub's rendering,
+// the text is left out, because raw Markdown isn't what people see.
+export function displayedText(
+  body: string,
+  html: string | undefined,
+  imageUrlMap?: Map<string, string>,
+): string {
+  if (html === undefined) {
+    if (!body.trim()) return "";
+    console.warn(
+      "Left some text out of the prompt because GitHub's rendering of it wasn't available",
+    );
+    return "(text left out because GitHub's rendering of it wasn't available)";
+  }
+  // sanitizeContent isn't used here because its Markdown and HTML strippers
+  // would cut text that GitHub displays.
+  return redactGitHubTokens(
+    stripInvisibleCharacters(githubHtmlToText(html, imageUrlMap)),
+  );
+}
 
 function formatLabels(labelNodes: Array<{ name: string }>): string {
   if (labelNodes.length === 0) return "none";
@@ -42,16 +68,9 @@ Issue Labels: ${formatLabels(issueData.labels.nodes)}`;
 export function formatBody(
   body: string,
   imageUrlMap: Map<string, string>,
+  bodyHTML?: string,
 ): string {
-  let processedBody = body;
-
-  for (const [originalUrl, localPath] of imageUrlMap) {
-    processedBody = processedBody.replaceAll(originalUrl, localPath);
-  }
-
-  processedBody = sanitizeContent(processedBody);
-
-  return processedBody;
+  return displayedText(body, bodyHTML, imageUrlMap);
 }
 
 export function formatComments(
@@ -61,16 +80,7 @@ export function formatComments(
   return comments
     .filter((comment) => !comment.isMinimized)
     .map((comment) => {
-      let body = comment.body;
-
-      if (imageUrlMap && body) {
-        for (const [originalUrl, localPath] of imageUrlMap) {
-          body = body.replaceAll(originalUrl, localPath);
-        }
-      }
-
-      body = sanitizeContent(body);
-
+      const body = displayedText(comment.body, comment.bodyHTML, imageUrlMap);
       return `[${comment.author?.login ?? "ghost"} at ${comment.createdAt}]: ${body}`;
     })
     .join("\n\n");
@@ -88,16 +98,7 @@ export function formatReviewComments(
     let reviewOutput = `[Review by ${review.author?.login ?? "ghost"} at ${review.submittedAt}]: ${review.state}`;
 
     if (review.body && review.body.trim()) {
-      let body = review.body;
-
-      if (imageUrlMap) {
-        for (const [originalUrl, localPath] of imageUrlMap) {
-          body = body.replaceAll(originalUrl, localPath);
-        }
-      }
-
-      const sanitizedBody = sanitizeContent(body);
-      reviewOutput += `\n${sanitizedBody}`;
+      reviewOutput += `\n${displayedText(review.body, review.bodyHTML, imageUrlMap)}`;
     }
 
     if (
@@ -108,15 +109,11 @@ export function formatReviewComments(
       const comments = review.comments.nodes
         .filter((comment) => !comment.isMinimized)
         .map((comment) => {
-          let body = comment.body;
-
-          if (imageUrlMap) {
-            for (const [originalUrl, localPath] of imageUrlMap) {
-              body = body.replaceAll(originalUrl, localPath);
-            }
-          }
-
-          body = sanitizeContent(body);
+          const body = displayedText(
+            comment.body,
+            comment.bodyHTML,
+            imageUrlMap,
+          );
 
           let formatted = `  [Comment on ${comment.path}:${comment.line || "?"}]: ${body}`;
 

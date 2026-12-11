@@ -17,6 +17,7 @@ export type GitHubComment = {
   id: string;
   databaseId: string;
   body: string;
+  bodyHTML?: string;
   author: GitHubAuthor | null;
   createdAt: string;
   updatedAt?: string;
@@ -51,6 +52,7 @@ export type GitHubReview = {
   databaseId: string;
   author: GitHubAuthor | null;
   body: string;
+  bodyHTML?: string;
   state: string;
   submittedAt: string;
   updatedAt?: string;
@@ -63,6 +65,7 @@ export type GitHubReview = {
 export type GitHubPullRequest = {
   title: string;
   body: string;
+  bodyHTML?: string;
   author: GitHubAuthor | null;
   baseRefName: string;
   headRefName: string;
@@ -109,6 +112,7 @@ export type GitHubPullRequest = {
 export type GitHubIssue = {
   title: string;
   body: string;
+  bodyHTML?: string;
   author: GitHubAuthor | null;
   createdAt: string;
   updatedAt?: string;

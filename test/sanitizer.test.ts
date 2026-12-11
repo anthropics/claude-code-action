@@ -35,6 +35,14 @@ describe("stripInvisibleCharacters", () => {
     expect(stripInvisibleCharacters("Soft\u00ADHyphen")).toBe("SoftHyphen");
   });
 
+  it("should remove other characters that display as nothing", () => {
+    expect(
+      stripInvisibleCharacters("a\u2060b\u200Ec\u{E0041}d\uFE0Ee\u{E0100}f"),
+    ).toBe("abcdef");
+    // Emoji use U+FE0F.
+    expect(stripInvisibleCharacters("\u2764\uFE0F")).toBe("\u2764\uFE0F");
+  });
+
   it("should remove Unicode direction overrides", () => {
     expect(stripInvisibleCharacters("Text\u202A\u202BMore")).toBe("TextMore");
     expect(stripInvisibleCharacters("\u2066Isolated\u2069")).toBe("Isolated");

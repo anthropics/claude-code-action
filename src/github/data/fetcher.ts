@@ -22,6 +22,7 @@ import type {
 } from "../types";
 import type { CommentWithImages } from "../utils/image-downloader";
 import { downloadCommentImages } from "../utils/image-downloader";
+import { retryWithBackoff } from "../../utils/retry";
 import {
   parseActorFilter,
   resolveActorName,
@@ -247,6 +248,23 @@ export function extractOriginalBody(
   return undefined;
 }
 
+// The text of the comment or review that triggered this run, as the webhook
+// payload gives it.
+export function extractTriggerCommentBody(
+  context: ParsedGitHubContext,
+): string | undefined {
+  if (
+    isIssueCommentEvent(context) ||
+    isPullRequestReviewCommentEvent(context)
+  ) {
+    return context.payload.comment.body;
+  }
+  if (isPullRequestReviewEvent(context)) {
+    return context.payload.review.body ?? undefined;
+  }
+  return undefined;
+}
+
 /**
  * Filters comments to only include those that existed in their final state before the trigger time.
  * This prevents malicious actors from editing comments after the trigger to inject harmful content.
@@ -385,6 +403,7 @@ type FetchDataParams = {
   triggerTime?: string;
   originalTitle?: string;
   originalBody?: string | null;
+  triggerCommentBody?: string;
   includeCommentsByActor?: string;
   excludeCommentsByActor?: string;
 };
@@ -401,6 +420,8 @@ export type FetchDataResult = {
   reviewData: { nodes: GitHubReview[] } | null;
   imageUrlMap: Map<string, string>;
   triggerDisplayName?: string | null;
+  // GitHub's rendering of the triggering comment's text from the webhook payload.
+  triggerCommentHTML?: string;
 };
 
 export async function fetchGitHubData({
@@ -412,6 +433,7 @@ export async function fetchGitHubData({
   triggerTime,
   originalTitle,
   originalBody,
+  triggerCommentBody,
   includeCommentsByActor,
   excludeCommentsByActor,
 }: FetchDataParams): Promise<FetchDataResult> {
@@ -585,6 +607,13 @@ export async function fetchGitHubData({
   // Use the original body from the webhook payload if provided (TOCTOU protection).
   // The webhook payload captures the body at event time, before any attacker edits.
   if (originalBody !== undefined) {
+    // bodyHTML comes from the current body, which may differ from the body
+    // in the event.
+    if (!isSameText(contextData.body, originalBody ?? "")) {
+      contextData.bodyHTML = originalBody
+        ? await renderMarkdown(octokits, originalBody, repository)
+        : "";
+    }
     contextData.body = originalBody ?? "";
   }
 
@@ -645,6 +674,10 @@ export async function fetchGitHubData({
     contextData.title = originalTitle;
   }
 
+  const triggerCommentHTML = triggerCommentBody
+    ? await renderMarkdown(octokits, triggerCommentBody, repository)
+    : undefined;
+
   return {
     contextData,
     comments,
@@ -653,7 +686,38 @@ export async function fetchGitHubData({
     reviewData,
     imageUrlMap,
     triggerDisplayName,
+    triggerCommentHTML,
   };
+}
+
+// Renders `text` as GitHub shows it in `repository`'s issues and pull requests.
+// Returns undefined if GitHub can't render it.
+async function renderMarkdown(
+  octokits: Octokits,
+  text: string,
+  repository: string,
+): Promise<string | undefined> {
+  try {
+    const response = await retryWithBackoff(
+      () =>
+        octokits.rest.markdown.render({
+          text,
+          mode: "gfm",
+          context: repository,
+        }),
+      { maxAttempts: 3, initialDelayMs: 500 },
+    );
+    return response.data;
+  } catch (error) {
+    console.warn(
+      `Couldn't render Markdown with GitHub, so the text is left out of the prompt: ${error}`,
+    );
+    return undefined;
+  }
+}
+
+function isSameText(a: string, b: string): boolean {
+  return a.replaceAll("\r\n", "\n") === b.replaceAll("\r\n", "\n");
 }
 
 export type UserQueryResponse = {

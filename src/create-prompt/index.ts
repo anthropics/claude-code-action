@@ -7,11 +7,11 @@ import { isSameLogin } from "../github/validation/actor";
 import {
   formatContext,
   formatBody,
+  displayedText,
   formatComments,
   formatReviewComments,
   formatChangedFilesWithSHA,
 } from "../github/data/formatter";
-import { sanitizeContent } from "../github/utils/sanitizer";
 import {
   isIssuesEvent,
   isIssueCommentEvent,
@@ -533,7 +533,7 @@ Images from comments have been saved to disk. Paths are in the formatted content
     : "";
 
   const formattedBody = contextData?.body
-    ? formatBody(contextData.body, imageUrlMap)
+    ? formatBody(contextData.body, imageUrlMap, contextData.bodyHTML)
     : "No description provided";
 
   const entityType = eventData.isPR ? "pull request" : "issue";
@@ -580,7 +580,7 @@ ${
   eventData.commentBody
     ? `
 <trigger_comment>
-${sanitizeContent(eventData.commentBody)}
+${displayedText(eventData.commentBody, githubData.triggerCommentHTML)}
 </trigger_comment>`
     : ""
 }
@@ -664,7 +664,7 @@ Images have been downloaded from GitHub comments and saved to disk. Their file p
     : "";
 
   const formattedBody = contextData?.body
-    ? formatBody(contextData.body, imageUrlMap)
+    ? formatBody(contextData.body, imageUrlMap, contextData.bodyHTML)
     : "No description provided";
 
   let promptContent = `You are Claude, an AI assistant designed to help with GitHub issues and pull requests. Think carefully as you analyze the context and respond appropriately. Here's the context for your current task:
@@ -713,7 +713,7 @@ ${
     eventData.eventName === "pull_request_review") &&
   eventData.commentBody
     ? `<trigger_comment>
-${sanitizeContent(eventData.commentBody)}
+${displayedText(eventData.commentBody, githubData.triggerCommentHTML)}
 </trigger_comment>`
     : ""
 }
