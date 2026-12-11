@@ -245,5 +245,106 @@ describe("Tag Mode", () => {
         context,
       );
     });
+
+    test("configures git authentication before setupBranch fetches from origin (#1711)", async () => {
+      const order: string[] = [];
+      configureGitAuthSpy.mockImplementation(async () => {
+        order.push("configureGitAuth");
+      });
+      spies.push(
+        spyOn(branch, "setupBranch").mockImplementation(async () => {
+          order.push("setupBranch");
+          return {
+            baseBranch: "main",
+            claudeBranch: "claude/test",
+            currentBranch: "claude/test",
+          } as any;
+        }),
+      );
+
+      await prepareTagMode({
+        context: { ...mockIssueCommentContext },
+        octokit: {} as any,
+        githubToken: "test-token",
+        skipLfsDownloads: false,
+      });
+
+      expect(order).toEqual(["configureGitAuth", "setupBranch"]);
+    });
+
+    test("replaces checkout credentials before setupBranch when API commit signing is enabled (#1711)", async () => {
+      const order: string[] = [];
+      replaceCheckoutCredentialsSpy.mockImplementation(async () => {
+        order.push("replaceCheckoutCredentials");
+      });
+      spies.push(
+        spyOn(branch, "setupBranch").mockImplementation(async () => {
+          order.push("setupBranch");
+          return {
+            baseBranch: "main",
+            claudeBranch: "claude/test",
+            currentBranch: "claude/test",
+          } as any;
+        }),
+      );
+
+      const context = {
+        ...mockIssueCommentContext,
+        inputs: { ...mockIssueCommentContext.inputs, useCommitSigning: true },
+      };
+
+      await prepareTagMode({
+        context,
+        octokit: {} as any,
+        githubToken: "test-token",
+        skipLfsDownloads: false,
+      });
+
+      expect(order).toEqual(["replaceCheckoutCredentials", "setupBranch"]);
+    });
+
+    test("configures SSH signing and git auth before setupBranch when sshSigningKey is set (#1711)", async () => {
+      const order: string[] = [];
+      spies.push(
+        spyOn(gitConfig, "setupSshSigning").mockImplementation(async () => {
+          order.push("setupSshSigning");
+        }),
+      );
+      configureGitAuthSpy.mockImplementation(async () => {
+        order.push("configureGitAuth");
+      });
+      spies.push(
+        spyOn(branch, "setupBranch").mockImplementation(async () => {
+          order.push("setupBranch");
+          return {
+            baseBranch: "main",
+            claudeBranch: "claude/test",
+            currentBranch: "claude/test",
+          } as any;
+        }),
+      );
+
+      const context = {
+        ...mockIssueCommentContext,
+        inputs: {
+          ...mockIssueCommentContext.inputs,
+          sshSigningKey:
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nkey\n-----END OPENSSH PRIVATE KEY-----",
+        },
+      };
+
+      await prepareTagMode({
+        context,
+        octokit: {} as any,
+        githubToken: "test-token",
+        skipLfsDownloads: false,
+      });
+
+      expect(order).toEqual([
+        "setupSshSigning",
+        "configureGitAuth",
+        "setupBranch",
+      ]);
+    });
   });
 });
