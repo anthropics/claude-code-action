@@ -1,0 +1,29 @@
+# Who has to approve a pull request.
+# Reference: https://code.claude.com/docs/en/approvals-policy
+version: 1
+rules:
+  - purpose: "A change takes two people. One person from core-apps, who can be the author, is enough on a core-apps pull request that passes Claude's review."
+    paths: ["**"]
+    verdict: { claude: comments, seats: 2 }
+    override:
+      - if: "pr/opened_by = anthropics/core-apps AND claude/code_review = pass"
+        verdict:
+          claude: approves
+          seats: [{ count: 1, from: anthropics/core-apps }]
+
+  - purpose: "A change to the review rules, the workflows or Claude's own config takes two people."
+    paths:
+      - "**/.claude/**"
+      - "**/.claude.json"
+      - "**/.github/**"
+      - "**/.gitmodules"
+      - "**/.husky/**"
+      - "**/.mcp.json"
+      - "**/.ripgreprc"
+      - "**/AGENTS.md"
+      - "**/CLAUDE.local.md"
+      - "**/CLAUDE.md"
+      - "**/CODEOWNERS"
+      - "**/REVIEW.md"
+    nested: inherit
+    verdict: { claude: comments, seats: 2 }
