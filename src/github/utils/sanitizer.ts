@@ -1,3 +1,5 @@
+import { stripHiddenMarkdown } from "./hidden-markdown";
+
 export function stripInvisibleCharacters(content: string): string {
   content = content.replace(/[\u200B\u200C\u200D\uFEFF]/g, "");
   content = content.replace(
@@ -65,7 +67,26 @@ export function normalizeHtmlEntities(content: string): string {
   return content;
 }
 
-export function sanitizeContent(content: string): string {
+export type SanitizeOptions = {
+  /**
+   * Whether to also remove text that GitHub's rendered Markdown hides, such
+   * as footnotes, link reference definitions and HTML the regex passes miss.
+   * On for the Markdown Claude reads (bodies, comments, reviews). Off for
+   * plain text (titles, diff hunks), and for Claude's own comments, which
+   * keep the HTML they write on purpose. Defaults to true.
+   */
+  markdown?: boolean;
+};
+
+export function sanitizeContent(
+  content: string,
+  { markdown = true }: SanitizeOptions = {},
+): string {
+  if (markdown) {
+    // Removes what GitHub's rendered page hides, using a Markdown parser.
+    // The passes below then run on its output, as before.
+    content = stripHiddenMarkdown(content);
+  }
   content = stripHtmlComments(content);
   content = stripInvisibleCharacters(content);
   content = stripMarkdownImageAltText(content);

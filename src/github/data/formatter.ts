@@ -19,7 +19,7 @@ export function formatContext(
 ): string {
   if (isPR) {
     const prData = contextData as GitHubPullRequest;
-    const sanitizedTitle = sanitizeContent(prData.title);
+    const sanitizedTitle = sanitizeContent(prData.title, { markdown: false });
     return `PR Title: ${sanitizedTitle}
 PR Author: ${prData.author?.login ?? "ghost"}
 PR Branch: ${prData.headRefName} -> ${prData.baseRefName}
@@ -31,7 +31,9 @@ Total Commits: ${prData.commits.totalCount}
 Changed Files: ${prData.files ? `${prData.files.nodes.length} files` : "unknown (file list unavailable)"}`;
   } else {
     const issueData = contextData as GitHubIssue;
-    const sanitizedTitle = sanitizeContent(issueData.title);
+    const sanitizedTitle = sanitizeContent(issueData.title, {
+      markdown: false,
+    });
     return `Issue Title: ${sanitizedTitle}
 Issue Author: ${issueData.author?.login ?? "ghost"}
 Issue State: ${issueData.state}
@@ -123,7 +125,9 @@ export function formatReviewComments(
           // The diff hunk is the code the comment was left on. Without it the
           // comment arrives without the context it was written against.
           if (comment.diffHunk) {
-            const diffHunk = sanitizeContent(comment.diffHunk);
+            const diffHunk = sanitizeContent(comment.diffHunk, {
+              markdown: false,
+            });
             formatted += `\n  Diff context:\n\`\`\`diff\n${diffHunk}\n\`\`\``;
           }
 

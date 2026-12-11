@@ -17,6 +17,13 @@
     "@octokit/graphql": "^8.2.2",
     "@octokit/rest": "^21.1.1",
     "@octokit/webhooks-types": "^7.6.1",
+    "micromark": "4.0.3",
+    "micromark-core-commonmark": "2.0.4",
+    "micromark-extension-gfm-autolink-literal": "2.1.0",
+    "micromark-extension-gfm-footnote": "2.1.0",
+    "micromark-extension-gfm-table": "2.1.2",
+    "micromark-extension-gfm-task-list-item": "2.1.0",
+    "micromark-util-html-tag-name": "2.0.1",
     "node-fetch": "^3.3.2",
     "shell-quote": "1.9.0",
     "zod": "^4.6.6"
@@ -26,6 +33,7 @@
     "@types/node": "^20.0.0",
     "@types/node-fetch": "^2.6.12",
     "@types/shell-quote": "^1.7.5",
+    "micromark-util-types": "2.0.3",
     "prettier": "3.5.3",
     "typescript": "^5.8.3"
   }

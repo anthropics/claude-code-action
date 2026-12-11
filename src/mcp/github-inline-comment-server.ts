@@ -98,8 +98,12 @@ server.tool(
       const repo = REPO_NAME;
       const pull_number = parseInt(PR_NUMBER, 10);
 
-      // Sanitize the comment body to remove potential prompt injections and redact secrets
-      const sanitizedBody = redactSecrets(sanitizeContent(body));
+      // Sanitize the comment body to remove potential prompt injections and redact secrets.
+      // Claude's own comment gets the older, narrower pass, which keeps the
+      // HTML it writes on purpose.
+      const sanitizedBody = redactSecrets(
+        sanitizeContent(body, { markdown: false }),
+      );
 
       // Validate that either line or both startLine and line are provided
       if (!line && !startLine) {

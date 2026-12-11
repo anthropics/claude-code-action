@@ -55,7 +55,11 @@ server.tool(
       const isPullRequestReviewComment =
         eventName === "pull_request_review_comment";
 
-      const sanitizedBody = redactSecrets(sanitizeContent(body));
+      // Claude's own comment gets the older, narrower pass, which keeps the
+      // HTML it writes on purpose (the spinner's size, `details open`).
+      const sanitizedBody = redactSecrets(
+        sanitizeContent(body, { markdown: false }),
+      );
 
       const result = await updateClaudeComment(octokit, {
         owner,
