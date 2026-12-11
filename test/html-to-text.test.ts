@@ -8,7 +8,7 @@ describe("githubHtmlToText", () => {
       githubHtmlToText(
         '<p>See <a href="https://example.com">the docs</a> and <code>Array&lt;string&gt;</code>, <strong>now</strong>.</p>',
       ),
-    ).toBe("See [the docs](https://example.com) and `Array<string>`, now.");
+    ).toBe("See [the docs](https://example.com) and `Array<string>`, **now**.");
   });
 
   it("turns a highlighted code block back into a fence", () => {
@@ -286,5 +286,51 @@ describe("githubHtmlToText", () => {
     // The downloader's key keeps the title that Markdown allows after the URL.
     const map = new Map([[`${url} "a title"`, "/tmp/img.png"]]);
     expect(githubHtmlToText(html, map)).toBe("![](/tmp/img.png)");
+  });
+
+  it("keeps the marks of bold and italic text", () => {
+    expect(
+      githubHtmlToText("<p><strong>init</strong>.py 2<em>3</em>4</p>"),
+    ).toBe("**init**.py 2*3*4");
+  });
+
+  it("leaves out an issue's title that GitHub adds to a link", () => {
+    expect(
+      githubHtmlToText(
+        '<ul><li><a class="issue-link js-issue-link" href="https://github.com/o/r/issues/5">Current title <span class="issue-shorthand">#5</span></a></li><li><a class="issue-link js-issue-link" href="https://github.com/o/r/issues/6">o/r#6</a></li></ul>',
+      ),
+    ).toBe(
+      "- https://github.com/o/r/issues/5\n- [o/r#6](https://github.com/o/r/issues/6)",
+    );
+  });
+
+  it("matches a download only by the upload it was fetched from", () => {
+    const a = "0123abcd-0000-4000-8000-0123456789ab";
+    const b = "0123abcd-0000-4000-8000-0123456789cd";
+    const base = "https://github.com/user-attachments/assets";
+    const map = new Map([[`${base}/${a}/user-attachments/assets/${b}`, "/a"]]);
+    expect(
+      githubHtmlToText(
+        `<img src="https://private-user-images.githubusercontent.com/1/2-${b}.png?jwt=x">`,
+        map,
+      ),
+    ).toBe(`![](${base}/${b})`);
+  });
+
+  it("leaves out a token in an upload URL on the GitHub server", () => {
+    expect(
+      githubHtmlToText(
+        '<img src="https://media.github.com/user/1/a.png?token=secret"><a href="https://example.com/?token=x">y</a>',
+      ),
+    ).toBe(
+      "![](https://media.github.com/user/1/a.png?)[y](https://example.com/?token=x)",
+    );
+  });
+
+  it("decodes entities in a long text", () => {
+    const html = `<pre><code>${"a &lt; b &amp;&amp; c\n".repeat(5000)}</code></pre>`;
+    const text = githubHtmlToText(html);
+    expect(text).not.toContain("&lt;");
+    expect(text).not.toContain("&amp;");
   });
 });

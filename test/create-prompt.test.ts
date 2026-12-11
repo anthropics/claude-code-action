@@ -174,6 +174,40 @@ describe("generatePrompt", () => {
     },
   );
 
+  test.each([
+    ["uses", "writer", true],
+    ["leaves out", "someone-else", false],
+  ])(
+    "%s an unrendered trigger comment that %s wrote",
+    async (_name, author, kept) => {
+      const prompt = await generatePrompt(
+        {
+          repository: "owner/repo",
+          claudeCommentId: "12345",
+          triggerPhrase: "@claude",
+          githubContext: {
+            eventName: "issue_comment",
+            actor: "writer",
+            payload: { comment: { user: { login: author } } },
+          } as any,
+          eventData: {
+            eventName: "issue_comment",
+            commentId: "67890",
+            isPR: false,
+            baseBranch: "main",
+            claudeBranch: "claude/issue-67890-20240101-1200",
+            issueNumber: "67890",
+            commentBody: "@claude rename the parser",
+          },
+        },
+        mockGitHubData,
+        false,
+        "tag",
+      );
+      expect(prompt.includes("@claude rename the parser")).toBe(kept);
+    },
+  );
+
   test("should generate prompt for issue_comment event", async () => {
     const envVars: PreparedContext = {
       repository: "owner/repo",

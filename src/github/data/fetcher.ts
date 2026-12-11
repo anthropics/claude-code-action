@@ -709,8 +709,9 @@ async function renderMarkdown(
     );
     return response.data;
   } catch (error) {
+    const status = (error as { status?: number }).status;
     console.warn(
-      `Couldn't render Markdown with GitHub, so the text is left out of the prompt: ${error}`,
+      `GitHub couldn't render a comment or body${status ? ` (HTTP ${status})` : ""}`,
     );
     return undefined;
   }

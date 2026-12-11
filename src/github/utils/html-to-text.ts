@@ -18,7 +18,7 @@ const GUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 // An upload's URL in Markdown, where a title can follow it, and the signed URL
 // that replaces it in GitHub's HTML.
 const UPLOAD_URL = new RegExp(
-  `/user-attachments/assets/(${GUID})(?:[\\s?#]|$)`,
+  `^${GITHUB_SERVER_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/user-attachments/assets/(${GUID})(?:[\\s?#]|$)`,
   "i",
 );
 const SIGNED_URL = new RegExp(
@@ -27,6 +27,14 @@ const SIGNED_URL = new RegExp(
 );
 const uploadGuid = (url: string) => UPLOAD_URL.exec(url)?.[1]?.toLowerCase();
 const signedUrlGuid = (url: string) => SIGNED_URL.exec(url)?.[1]?.toLowerCase();
+
+const SERVER_HOST_URL = new RegExp(
+  `^https?://(?:[^/?#]+\\.)?${new URL(GITHUB_SERVER_URL).hostname.replace(/\./g, "\\.")}(?:[:/?#]|$)`,
+  "i",
+);
+// The text of a link to an issue or pull request, such as #1, o/r#1 or
+// #1 (comment).
+const ISSUE_REFERENCE = /^(?:[\w.-]+\/[\w.-]+)?#\d+(?: \([\w ]+\))?$/;
 
 // A character that isn't blank or a control character. U+2800 is the blank
 // braille pattern, and U+FE0F only changes how the character before it looks.
@@ -52,9 +60,12 @@ const MAX_DEPTH = 4;
 // URL doesn't work without it, so write the upload's permanent URL instead.
 function withoutToken(url: string): string {
   const guid = signedUrlGuid(url);
-  return guid
-    ? `${GITHUB_SERVER_URL}/user-attachments/assets/${guid}`
-    : url.replace(/\?jwt=[^#]*/, "");
+  if (guid) return `${GITHUB_SERVER_URL}/user-attachments/assets/${guid}`;
+  // GitHub Enterprise Server can sign upload URLs with other parameters.
+  if (SERVER_HOST_URL.test(url)) {
+    url = url.replace(/([?&])token=[^&#]*/g, "$1");
+  }
+  return url.replace(/\?jwt=[^#]*/, "");
 }
 
 const utf8 = new TextEncoder();
@@ -118,6 +129,7 @@ export function githubHtmlToText(
   };
   let skipping = 0;
   let inPre = 0;
+  let pendingText = "";
   // Text sent by email keeps its line breaks.
   let inEmail = 0;
   // How many text nodes and images have shown something so far.
@@ -271,6 +283,14 @@ export function githubHtmlToText(
           // A link with nothing shown in it can't be seen, so its target is
           // left out too.
           if (shown === shownBefore) return;
+          // In a list, GitHub puts the issue's current title in the link. It isn't
+          // part of the comment and can change later, so write only the URL.
+          if (
+            frame.reference === "issue" &&
+            !ISSUE_REFERENCE.test(frame.text.trim())
+          ) {
+            return write(href);
+          }
           // A mention, or a bare issue number, is written as its text.
           const plain =
             frame.text === href ||
@@ -308,6 +328,16 @@ export function githubHtmlToText(
         write(tag === "sup" ? "^(" : "_(");
         end(() => write(")"));
         return;
+      // Without these marks, __init__.py would read as init.py.
+      case "strong":
+      case "b":
+      case "em":
+      case "i": {
+        const mark = tag === "strong" || tag === "b" ? "**" : "*";
+        write(mark);
+        end(() => write(mark));
+        return;
+      }
       case "br":
         write("\n");
         return;
@@ -386,7 +416,11 @@ export function githubHtmlToText(
     .onDocument({
       text(chunk) {
         if (skipping > 0) return;
-        const text = decodeEntities(chunk.text);
+        // A long text can come in pieces, which could cut an entity in two.
+        pendingText += chunk.text;
+        if (!chunk.lastInTextNode) return;
+        const text = decodeEntities(pendingText);
+        pendingText = "";
         if (VISIBLE.test(stripInvisibleCharacters(text))) shown++;
         if (inPre) return write(text);
         // Outside <pre>, a newline in the HTML source shows as a space, and

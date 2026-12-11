@@ -12,6 +12,7 @@ import {
   formatReviewComments,
   formatChangedFilesWithSHA,
 } from "../github/data/formatter";
+import { sanitizeContent } from "../github/utils/sanitizer";
 import {
   isIssuesEvent,
   isIssueCommentEvent,
@@ -580,7 +581,7 @@ ${
   eventData.commentBody
     ? `
 <trigger_comment>
-${displayedText(eventData.commentBody, githubData.triggerCommentHTML)}
+${triggerCommentText(eventData.commentBody, context, githubData)}
 </trigger_comment>`
     : ""
 }
@@ -713,7 +714,7 @@ ${
     eventData.eventName === "pull_request_review") &&
   eventData.commentBody
     ? `<trigger_comment>
-${displayedText(eventData.commentBody, githubData.triggerCommentHTML)}
+${triggerCommentText(eventData.commentBody, context, githubData)}
 </trigger_comment>`
     : ""
 }
@@ -881,6 +882,25 @@ f. If you are unable to complete certain steps, such as running a linter or test
 `;
 
   return promptContent;
+}
+
+// The triggering comment as GitHub displays it. If GitHub can't render it, the
+// source is used only when the person who triggered the run wrote it.
+function triggerCommentText(
+  commentBody: string,
+  context: PreparedContext,
+  githubData: FetchDataResult,
+): string {
+  if (
+    githubData.triggerCommentHTML === undefined &&
+    isSameLogin(
+      getCommentOrReviewAuthor(context.githubContext),
+      context.githubContext?.actor,
+    )
+  ) {
+    return sanitizeContent(commentBody);
+  }
+  return displayedText(commentBody, githubData.triggerCommentHTML);
 }
 
 function getCommentOrReviewAuthor(
