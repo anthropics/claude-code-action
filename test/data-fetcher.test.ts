@@ -4,7 +4,6 @@ import {
   resolveTriggerTimestamp,
   extractOriginalTitle,
   extractOriginalBody,
-  extractTriggerCommentBody,
   fetchGitHubData,
   filterCommentsToTriggerTime,
   filterReviewsToTriggerTime,
@@ -2013,7 +2012,7 @@ describe("filterCommentsByActor", () => {
   });
 });
 
-describe("GitHub's rendering of the body and the trigger comment", () => {
+describe("GitHub's rendering of the body", () => {
   const mockOctokits = (
     body: string,
     bodyHTML: string,
@@ -2043,7 +2042,7 @@ describe("GitHub's rendering of the body and the trigger comment", () => {
   });
   const fetch = (
     octokits: ReturnType<typeof mockOctokits>,
-    extra: { originalBody?: string; triggerCommentBody?: string },
+    extra: { originalBody?: string },
   ) =>
     fetchGitHubData({
       octokits: octokits as any,
@@ -2079,39 +2078,14 @@ describe("GitHub's rendering of the body and the trigger comment", () => {
     expect(result.contextData.bodyHTML).toBe("<p>Original</p>");
   });
 
-  it("renders the triggering comment from the event", async () => {
-    const render = jest.fn().mockResolvedValue({ data: "<p>@claude fix</p>" });
-    const result = await fetch(mockOctokits("Body", "<p>Body</p>", render), {
-      triggerCommentBody: "@claude fix",
-    });
-
-    expect(result.triggerCommentHTML).toBe("<p>@claude fix</p>");
-  });
-
   it("has no rendering when GitHub can't render the text", async () => {
     const render = jest.fn().mockRejectedValue(new Error("rate limited"));
     const result = await fetch(
       mockOctokits("Edited", "<p>Edited</p>", render),
-      { originalBody: "Original", triggerCommentBody: "@claude fix" },
+      { originalBody: "Original" },
     );
 
     expect(result.contextData.bodyHTML).toBeUndefined();
-    expect(result.triggerCommentHTML).toBeUndefined();
-  });
-});
-
-describe("extractTriggerCommentBody", () => {
-  it("takes the comment or review text from the event", () => {
-    expect(extractTriggerCommentBody(mockIssueCommentContext)).toBe(
-      (mockIssueCommentContext.payload as any).comment.body,
-    );
-    expect(extractTriggerCommentBody(mockPullRequestReviewContext)).toBe(
-      (mockPullRequestReviewContext.payload as any).review.body,
-    );
-  });
-
-  it("has nothing for events without a comment", () => {
-    expect(extractTriggerCommentBody(mockIssueOpenedContext)).toBeUndefined();
   });
 });
 

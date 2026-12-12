@@ -248,23 +248,6 @@ export function extractOriginalBody(
   return undefined;
 }
 
-// The text of the comment or review that triggered this run, as the webhook
-// payload gives it.
-export function extractTriggerCommentBody(
-  context: ParsedGitHubContext,
-): string | undefined {
-  if (
-    isIssueCommentEvent(context) ||
-    isPullRequestReviewCommentEvent(context)
-  ) {
-    return context.payload.comment.body;
-  }
-  if (isPullRequestReviewEvent(context)) {
-    return context.payload.review.body ?? undefined;
-  }
-  return undefined;
-}
-
 /**
  * Filters comments to only include those that existed in their final state before the trigger time.
  * This prevents malicious actors from editing comments after the trigger to inject harmful content.
@@ -403,7 +386,6 @@ type FetchDataParams = {
   triggerTime?: string;
   originalTitle?: string;
   originalBody?: string | null;
-  triggerCommentBody?: string;
   includeCommentsByActor?: string;
   excludeCommentsByActor?: string;
 };
@@ -420,8 +402,6 @@ export type FetchDataResult = {
   reviewData: { nodes: GitHubReview[] } | null;
   imageUrlMap: Map<string, string>;
   triggerDisplayName?: string | null;
-  // GitHub's rendering of the triggering comment's text from the webhook payload.
-  triggerCommentHTML?: string;
 };
 
 export async function fetchGitHubData({
@@ -433,7 +413,6 @@ export async function fetchGitHubData({
   triggerTime,
   originalTitle,
   originalBody,
-  triggerCommentBody,
   includeCommentsByActor,
   excludeCommentsByActor,
 }: FetchDataParams): Promise<FetchDataResult> {
@@ -674,10 +653,6 @@ export async function fetchGitHubData({
     contextData.title = originalTitle;
   }
 
-  const triggerCommentHTML = triggerCommentBody
-    ? await renderMarkdown(octokits, triggerCommentBody, repository)
-    : undefined;
-
   return {
     contextData,
     comments,
@@ -686,7 +661,6 @@ export async function fetchGitHubData({
     reviewData,
     imageUrlMap,
     triggerDisplayName,
-    triggerCommentHTML,
   };
 }
 
@@ -711,7 +685,7 @@ async function renderMarkdown(
   } catch (error) {
     const status = (error as { status?: number }).status;
     console.warn(
-      `GitHub couldn't render a comment or body${status ? ` (HTTP ${status})` : ""}`,
+      `GitHub couldn't render a body${status ? ` (HTTP ${status})` : ""}`,
     );
     return undefined;
   }

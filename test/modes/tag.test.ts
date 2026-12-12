@@ -82,19 +82,6 @@ describe("Tag Mode", () => {
       expect(replaceCheckoutCredentialsSpy).not.toHaveBeenCalled();
     });
 
-    test("passes the triggering comment on to be rendered", async () => {
-      await prepareTagMode({
-        context: { ...mockIssueCommentContext },
-        octokit: {} as any,
-        githubToken: "test-token",
-        skipLfsDownloads: false,
-      });
-      const call = (fetcher.fetchGitHubData as any).mock.calls[0];
-      expect(call[0].triggerCommentBody).toBe(
-        (mockIssueCommentContext.payload as any).comment.body,
-      );
-    });
-
     test.each([true, false])(
       "tells setupBranch whether to skip Git LFS downloads: %p",
       async (skipLfsDownloads) => {

@@ -137,7 +137,7 @@ describe("generatePrompt", () => {
     ["default", "false"],
     ["simple", "true"],
   ])(
-    "puts GitHub's rendering of the trigger comment in the %s prompt",
+    "keeps the trigger comment as typed in the %s prompt",
     async (_name, simple) => {
       const previous = process.env.USE_SIMPLE_PROMPT;
       process.env.USE_SIMPLE_PROMPT = simple;
@@ -154,57 +154,21 @@ describe("generatePrompt", () => {
               baseBranch: "main",
               claudeBranch: "claude/issue-67890-20240101-1200",
               issueNumber: "67890",
-              commentBody: "@claude please fix this <!-- not displayed -->",
+              commentBody: "@claude return Promise<OrderView>\n\non:\n  push:",
             },
           },
-          {
-            ...mockGitHubData,
-            triggerCommentHTML: "<p>@claude please fix this </p>",
-          },
+          mockGitHubData,
           false,
           "tag",
         );
 
-        expect(prompt).toContain("@claude please fix this");
-        expect(prompt).not.toContain("not displayed");
+        expect(prompt).toContain(
+          "@claude return Promise<OrderView>\n\non:\n  push:",
+        );
       } finally {
         if (previous === undefined) delete process.env.USE_SIMPLE_PROMPT;
         else process.env.USE_SIMPLE_PROMPT = previous;
       }
-    },
-  );
-
-  test.each([
-    ["uses", "writer", true],
-    ["leaves out", "someone-else", false],
-  ])(
-    "%s an unrendered trigger comment that %s wrote",
-    async (_name, author, kept) => {
-      const prompt = await generatePrompt(
-        {
-          repository: "owner/repo",
-          claudeCommentId: "12345",
-          triggerPhrase: "@claude",
-          githubContext: {
-            eventName: "issue_comment",
-            actor: "writer",
-            payload: { comment: { user: { login: author } } },
-          } as any,
-          eventData: {
-            eventName: "issue_comment",
-            commentId: "67890",
-            isPR: false,
-            baseBranch: "main",
-            claudeBranch: "claude/issue-67890-20240101-1200",
-            issueNumber: "67890",
-            commentBody: "@claude rename the parser",
-          },
-        },
-        mockGitHubData,
-        false,
-        "tag",
-      );
-      expect(prompt.includes("@claude rename the parser")).toBe(kept);
     },
   );
 
@@ -224,15 +188,7 @@ describe("generatePrompt", () => {
       },
     };
 
-    const prompt = await generatePrompt(
-      envVars,
-      {
-        ...mockGitHubData,
-        triggerCommentHTML: "<p>@claude please fix this</p>",
-      },
-      false,
-      "tag",
-    );
+    const prompt = await generatePrompt(envVars, mockGitHubData, false, "tag");
 
     expect(prompt).toContain("You are Claude, an AI assistant");
     expect(prompt).toContain("<event_type>GENERAL_COMMENT</event_type>");
@@ -391,15 +347,7 @@ describe("generatePrompt", () => {
       },
     };
 
-    const prompt = await generatePrompt(
-      envVars,
-      {
-        ...mockGitHubData,
-        triggerCommentHTML: "<p>@claude please fix this bug</p>",
-      },
-      false,
-      "tag",
-    );
+    const prompt = await generatePrompt(envVars, mockGitHubData, false, "tag");
 
     // Verify prompt generates successfully without custom instructions
     expect(prompt).toContain("@claude please fix this");

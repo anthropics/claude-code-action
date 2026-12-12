@@ -14,7 +14,6 @@ import {
   resolveTriggerTimestamp,
   extractOriginalTitle,
   extractOriginalBody,
-  extractTriggerCommentBody,
 } from "../../github/data/fetcher";
 import { createPrompt } from "../../create-prompt";
 import {
@@ -73,7 +72,6 @@ export async function prepareTagMode({
     triggerTime,
     originalTitle,
     originalBody,
-    triggerCommentBody: extractTriggerCommentBody(context),
     includeCommentsByActor: context.inputs.includeCommentsByActor,
     excludeCommentsByActor: context.inputs.excludeCommentsByActor,
   });
