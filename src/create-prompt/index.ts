@@ -7,6 +7,7 @@ import { isSameLogin } from "../github/validation/actor";
 import {
   formatContext,
   formatBody,
+  formatTypedBody,
   formatComments,
   formatReviewComments,
   formatChangedFilesWithSHA,
@@ -532,9 +533,7 @@ Images from comments have been saved to disk. Paths are in the formatted content
 </images_info>`
     : "";
 
-  const formattedBody = contextData?.body
-    ? formatBody(contextData.body, imageUrlMap, contextData.bodyHTML)
-    : "No description provided";
+  const formattedBody = formatRequestOrBody(context, githubData);
 
   const entityType = eventData.isPR ? "pull request" : "issue";
   const jobUrl = `${GITHUB_SERVER_URL}/${context.repository}/actions/runs/${process.env.GITHUB_RUN_ID}`;
@@ -663,9 +662,7 @@ Images have been downloaded from GitHub comments and saved to disk. Their file p
 </images_info>`
     : "";
 
-  const formattedBody = contextData?.body
-    ? formatBody(contextData.body, imageUrlMap, contextData.bodyHTML)
-    : "No description provided";
+  const formattedBody = formatRequestOrBody(context, githubData);
 
   let promptContent = `You are Claude, an AI assistant designed to help with GitHub issues and pull requests. Think carefully as you analyze the context and respond appropriately. Here's the context for your current task:
 
@@ -900,6 +897,41 @@ function getCommentOrReviewAuthor(
 }
 
 /**
+ * Whether the person who triggered the run wrote the issue or pull request body.
+ */
+function isBodyFromActor(
+  context: PreparedContext,
+  githubData: FetchDataResult,
+): boolean {
+  // GraphQL gives a bot's login without the "[bot]" suffix that actors have.
+  const author = githubData.contextData?.author;
+  const authorLogin =
+    author?.__typename === "Bot" ? `${author.login}[bot]` : author?.login;
+  return isSameLogin(authorLogin, context.githubContext?.actor);
+}
+
+/**
+ * The issue or pull request body for the prompt, as GitHub displays it. On an
+ * issue or pull request event the body is the request, so if the person who
+ * triggered the run wrote it, it stays as typed, like a triggering comment.
+ */
+function formatRequestOrBody(
+  context: PreparedContext,
+  githubData: FetchDataResult,
+): string {
+  const { contextData, imageUrlMap } = githubData;
+  if (!contextData?.body) return "No description provided";
+  const { eventName } = context.eventData;
+  const isRequest =
+    eventName === "issues" ||
+    eventName === "pull_request" ||
+    eventName === "pull_request_target";
+  return isRequest && isBodyFromActor(context, githubData)
+    ? formatTypedBody(contextData.body, imageUrlMap)
+    : formatBody(contextData.body, imageUrlMap, contextData.bodyHTML);
+}
+
+/**
  * Extracts the user's request from the prepared context and GitHub data.
  *
  * This is used to send the user's actual command/request as a separate
@@ -943,14 +975,7 @@ export function extractUserRequestFromContext(
   }
 
   // For issue/PR events triggered by body content, extract from the body.
-  // GraphQL gives a bot's login without the "[bot]" suffix that actors have.
-  const author = githubData.contextData?.author;
-  const authorLogin =
-    author?.__typename === "Bot" ? `${author.login}[bot]` : author?.login;
-  if (
-    githubData.contextData?.body &&
-    isSameLogin(authorLogin, context.githubContext?.actor)
-  ) {
+  if (githubData.contextData?.body && isBodyFromActor(context, githubData)) {
     const request = extractUserRequest(
       githubData.contextData.body,
       triggerPhrase,

@@ -73,6 +73,17 @@ export function formatBody(
   return displayedText(body, bodyHTML, imageUrlMap);
 }
 
+// A body as its author typed it.
+export function formatTypedBody(
+  body: string,
+  imageUrlMap: Map<string, string>,
+): string {
+  for (const [originalUrl, localPath] of imageUrlMap) {
+    body = body.replaceAll(originalUrl, localPath);
+  }
+  return sanitizeContent(body);
+}
+
 export function formatComments(
   comments: GitHubComment[],
   imageUrlMap?: Map<string, string>,

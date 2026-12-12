@@ -172,6 +172,57 @@ describe("generatePrompt", () => {
     },
   );
 
+  test.each([
+    ["issues", "writer", true],
+    ["issues", "someone-else", false],
+    ["pull_request", "writer", true],
+    ["issue_comment", "writer", false],
+  ])(
+    "on an %s event that writer triggers, a body by %s is kept as typed: %p",
+    (eventName, author, asTyped) => {
+      const previous = process.env.USE_SIMPLE_PROMPT;
+      try {
+        for (const simple of ["false", "true"]) {
+          process.env.USE_SIMPLE_PROMPT = simple;
+          const prompt = generatePrompt(
+            {
+              repository: "owner/repo",
+              claudeCommentId: "12345",
+              triggerPhrase: "@claude",
+              githubContext: { actor: "writer", inputs: {} },
+              eventData: {
+                eventName,
+                eventAction: "opened",
+                isPR: eventName === "pull_request",
+                prNumber: "1",
+                issueNumber: "1",
+                commentBody: "@claude fix",
+                baseBranch: "main",
+                claudeBranch: "claude/issue-1",
+              },
+            } as any,
+            {
+              ...mockGitHubData,
+              contextData: {
+                ...mockGitHubData.contextData,
+                author: { __typename: "User", login: author },
+                body: "@claude return Promise<OrderView>",
+                bodyHTML: "<p>@claude return Promise</p>",
+              },
+            } as any,
+            false,
+            "tag",
+          );
+          const body = asTyped ? "Promise<OrderView>" : "Promise";
+          expect(prompt).toContain(`_body>\n@claude return ${body}\n</`);
+        }
+      } finally {
+        if (previous === undefined) delete process.env.USE_SIMPLE_PROMPT;
+        else process.env.USE_SIMPLE_PROMPT = previous;
+      }
+    },
+  );
+
   test("should generate prompt for issue_comment event", async () => {
     const envVars: PreparedContext = {
       repository: "owner/repo",
