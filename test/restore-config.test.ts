@@ -699,7 +699,6 @@ describe("restoreConfigFromBase", () => {
       test.each([
         [".gitattributes", "# none\n"],
         [".gitattributes", ".claude/*.md filter=other\n"],
-        [".claude/.gitattributes", "*.md -filter\n"],
       ])("stops if the PR drops it in %s: %j", (path, attributes) => {
         setupFilter();
         commitAttributes(path, attributes);
@@ -721,10 +720,174 @@ describe("restoreConfigFromBase", () => {
         git(["commit", "-m", "pr moves the filter"]);
 
         expect(() => restoreConfigFromBase("main")).toThrow(
-          "Use the same filters for these files as main",
+          "is in git's index but not on disk",
         );
 
         expect(existsRepoFile(SECRET)).toBe(false);
+      });
+
+      describe("with attributes that are only in the index", () => {
+        const NESTED = ".claude/skills/x/secret.md";
+
+        function setupNested(attributes: string): void {
+          setupBase({
+            [HOOK]: SCRIPT,
+            ".gitattributes": attributes,
+            [NESTED]: "plain text\n",
+          });
+        }
+
+        function commitNested(files: Record<string, string>): void {
+          for (const [path, contents] of Object.entries(files)) {
+            commitAttributes(path, contents);
+          }
+        }
+
+        test.each([
+          [
+            "two files",
+            "*.md filter=rot\n",
+            {
+              ".claude/skills/.gitattributes": "*.md -filter\n",
+              ".claude/skills/x/.gitattributes": "*.md filter=rot\n",
+            },
+          ],
+          [
+            "macros",
+            "[attr]m1 filter=rot\n[attr]m2 filter=rot\n*.md m1 m2\n",
+            {
+              ".claude/.gitattributes": "*.md -m1\n",
+              ".claude/skills/.gitattributes": "*.md -m2\n",
+              ".claude/skills/x/.gitattributes": "*.md filter=rot\n",
+            },
+          ],
+          [
+            "one file that drops the filter",
+            "*.md filter=rot\n",
+            { ".claude/.gitattributes": "*.md -filter\n" },
+          ],
+          [
+            "one file that sets no filter",
+            "*.md filter=rot\n",
+            { ".claude/skills/x/.gitattributes": "*.txt text\n" },
+          ],
+        ])("stops for %s at or above the file", (_, base, files) => {
+          setupNested(base);
+          commitNested(files);
+
+          expect(() => restoreConfigFromBase("main")).toThrow(
+            "is in git's index but not on disk",
+          );
+
+          expect(existsRepoFile(NESTED)).toBe(false);
+          expect(git(["diff", "--cached", "--name-only"])).toBe("");
+        });
+
+        test("stops for one above the working directory", () => {
+          setupBase({
+            [HOOK]: SCRIPT,
+            ".gitattributes": "*.md filter=rot\n",
+            [`app/${NESTED}`]: "plain text\n",
+          });
+          rmSync(join(repoDir, ".gitattributes"));
+          process.chdir(join(repoDir, "app"));
+
+          expect(() => restoreConfigFromBase("main")).toThrow(
+            "is in git's index but not on disk",
+          );
+
+          expect(existsRepoFile(`app/${NESTED}`)).toBe(false);
+        });
+
+        test("goes on if they are in other folders", () => {
+          setupNested("*.md filter=rot\n");
+          // Different content, so that git add has to store the restored file.
+          writeRepoFile(NESTED, "pr text\n");
+          git(["commit", "-am", "pr changes the file"]);
+          commitNested({
+            ".claude/agents/.gitattributes": "* text\n",
+            ".claude/skills/x/sub/.gitattributes": "* text\n",
+            ".claude/skills/xy/.gitattributes": "* text\n",
+            "src/.gitattributes": "* text\n",
+          });
+          rmSync(join(repoDir, "src/.gitattributes"));
+
+          restoreConfigFromBase("main");
+          git(["add", ".claude/skills"]);
+
+          expect(readRepoFile(NESTED)).toBe("plain text\n");
+          expect(git(["show", `:${NESTED}`])).toBe("cynva grkg\n");
+        });
+
+        test.each(["", "/sub"])(
+          "goes on if the PR has a folder in place of the file, with one in it%s",
+          (sub) => {
+            setupNested("*.md filter=rot\n");
+            git(["rm", NESTED]);
+            commitAttributes(`${NESTED}${sub}/.gitattributes`, "* text\n");
+
+            restoreConfigFromBase("main");
+
+            expect(readRepoFile(NESTED)).toBe("plain text\n");
+          },
+        );
+
+        test("stops for one that the base branch has since deleted", () => {
+          setupBase({
+            [HOOK]: SCRIPT,
+            ".gitattributes": "*.md filter=rot\n",
+            ".claude/.gitattributes": "*.sh text\n",
+            [NESTED]: "plain text\n",
+          });
+          git(["checkout", "main"]);
+          git(["rm", ".claude/.gitattributes"]);
+          git(["commit", "-m", "delete attributes"]);
+          git(["push", "origin", "main"]);
+          git(["checkout", "pr"]);
+
+          expect(() => restoreConfigFromBase("main")).toThrow(
+            "updating the pull request if its base branch no longer has it",
+          );
+        });
+
+        test("goes on if they are beside the working directory", () => {
+          setupBase({
+            [HOOK]: SCRIPT,
+            ".gitattributes": "*.md filter=rot\n",
+            [`app/${NESTED}`]: "plain text\n",
+            "lib/.gitattributes": "* text\n",
+          });
+          rmSync(join(repoDir, "lib/.gitattributes"));
+          process.chdir(join(repoDir, "app"));
+
+          restoreConfigFromBase("main");
+
+          expect(readRepoFile(`app/${NESTED}`)).toBe("plain text\n");
+        });
+
+        test("goes on if the base branch has the same files", () => {
+          setupBase({
+            [HOOK]: SCRIPT,
+            ".claude/skills/x/.gitattributes": "*.md filter=rot\n",
+            [NESTED]: "plain text\n",
+          });
+
+          restoreConfigFromBase("main");
+
+          expect(readRepoFile(NESTED)).toBe("plain text\n");
+        });
+
+        test("goes on if no filter changed a file", () => {
+          setupNested("# none\n");
+          commitNested({
+            ".claude/skills/.gitattributes": "*.md -filter\n",
+            ".claude/skills/x/.gitattributes": "*.md filter=rot\n",
+          });
+
+          restoreConfigFromBase("main");
+
+          expect(readRepoFile(NESTED)).toBe("plain text\n");
+        });
       });
 
       describe.each(["set", "unset", "unspecified"])(
