@@ -73,7 +73,12 @@ export function parseAllowedTools(claudeArgs: string): string[] {
     //   --allowedTools "Read" "Grep" "mcp__github__get_commit"
     while (i + 1 < args.length && !args[i + 1]!.startsWith("--")) {
       i++;
-      for (const tool of args[i]!.split(",")) {
+      // Split into rules on commas and spaces that are OUTSIDE parentheses,
+      // the same way the CLI (and parseDeniedBashPatterns below) reads them,
+      // using the shared RULE pattern. A plain split(",") truncated a rule
+      // whose own text contains a comma, e.g. Bash(git add:*, git commit:*)
+      // became "Bash(git add:*" and "git commit:*)" (#1979, #2109).
+      for (const tool of args[i]!.match(RULE) ?? []) {
         const trimmed = tool.trim();
         if (trimmed && !seen.has(trimmed)) {
           seen.add(trimmed);
