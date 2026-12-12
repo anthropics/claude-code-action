@@ -3,7 +3,6 @@ import { execFileSync } from "child_process";
 import { randomUUID } from "crypto";
 import {
   appendFileSync,
-  copyFileSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -16,7 +15,6 @@ import {
   statSync,
   writeFileSync,
 } from "fs";
-import { tmpdir } from "os";
 import { dirname, join, posix, relative, sep } from "path";
 import { fetchDepthArgs } from "./fetch-depth";
 
@@ -305,16 +303,11 @@ export function fetchBranch(branch: string): void {
 const KEEP_SPARSE = ["-c", "sparse.expectFilesOutsideOfPatterns=true"];
 
 // File names can be any bytes. Latin-1 keeps each one intact.
-function gitBytes(
-  args: string[],
-  input = "",
-  env: Record<string, string> = {},
-): Buffer {
+function gitBytes(args: string[], input = ""): Buffer {
   return execFileSync("git", [...KEEP_SPARSE, ...args], {
     input: Buffer.from(input, "latin1"),
     stdio: ["pipe", "pipe", "pipe"],
     maxBuffer: Infinity,
-    env: { ...process.env, ...env },
   });
 }
 
@@ -328,15 +321,11 @@ const isAttributesFile = (path: string): boolean =>
   path.endsWith("/.gitattributes");
 
 /** The filter that git applies to each file. */
-function filtersOf(
-  paths: string[],
-  env?: Record<string, string>,
-): Map<string, string> {
+function filtersOf(paths: string[]): Map<string, string> {
   if (paths.length === 0) return new Map();
   const fields = gitBytes(
     ["check-attr", "-z", "--stdin", "filter"],
     paths.map((path) => `${path}\0`).join(""),
-    env,
   )
     .toString("latin1")
     .split("\0");
@@ -429,30 +418,29 @@ function filesChangedByFilters(ref: string): Map<string, string> {
 }
 
 /**
- * The filters after `git add -A`, which drops each .gitattributes that is only in the
- * index, but not those that a sparse checkout leaves out.
+ * Whether git reads attributes for any of the files from a .gitattributes that is only
+ * in the index. `git add` drops those in the folders that it covers, so one that covers
+ * some folders can leave any mix of them. It keeps those that a sparse checkout leaves
+ * out, which aren't listed here.
  */
-function filtersAfterAdd(paths: string[]): Map<string, string> | undefined {
-  const dropped = gitBytes([
+function hasDroppableAttributes(paths: string[]): boolean {
+  return gitBytes([
     "ls-files",
     "--deleted",
     "-z",
     "--",
     ":(top,glob)**/.gitattributes",
-  ]).toString("latin1");
-  if (!dropped) return undefined;
-  const index = gitBytes(["rev-parse", "--git-path", "index"])
-    .toString()
-    .replace(/\r?\n$/, "");
-  const copy = join(tmpdir(), `index-${randomUUID()}`);
-  try {
-    copyFileSync(index, copy);
-    const env = { GIT_INDEX_FILE: copy };
-    gitBytes(["update-index", "--force-remove", "-z", "--stdin"], dropped, env);
-    return filtersOf(paths, env);
-  } finally {
-    rmSync(copy, { force: true });
-  }
+  ])
+    .toString("latin1")
+    .split("\0")
+    .filter(Boolean)
+    .map((file) => posix.dirname(file))
+    .some((dir) =>
+      paths.some(
+        (path) =>
+          posix.relative(dir, posix.dirname(path)).split("/")[0] !== "..",
+      ),
+    );
 }
 
 /**
@@ -470,13 +458,14 @@ function checkFilters(baseBranch: string, changed: Map<string, string>): void {
       `${baseBranch} uses a filter named "${unclear}" for Claude's config. Git reports that name for files without a filter too, so this can't check that a commit would use the filter. Give the filter another name.`,
     );
   }
+  // First, because the filters can be right only thanks to such a file.
+  if (hasDroppableAttributes(paths)) {
+    throw new Error(
+      `A .gitattributes file in or above a folder of Claude's config is in git's index but not on disk, so a commit could drop it and store that config unfiltered. Make sure that ${baseBranch} has the file too or that the pull request doesn't, for example by updating the pull request if its base branch no longer has it. If an earlier step deleted the file, restore it.`,
+    );
+  }
   const current = filtersOf(paths);
-  const states = [current, filtersAfterAdd(paths) ?? current];
-  if (
-    paths.some((path) =>
-      states.some((state) => state.get(path) !== changed.get(path)),
-    )
-  ) {
+  if (paths.some((path) => current.get(path) !== changed.get(path))) {
     throw new Error(
       `The pull request's .gitattributes has other filters for Claude's config than ${baseBranch}, so a commit could store that config unfiltered. Use the same filters for these files as ${baseBranch}, for example by updating the pull request.`,
     );
