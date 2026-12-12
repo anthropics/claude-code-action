@@ -2,6 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { formatBody, formatComments } from "../src/github/data/formatter";
 import type { GitHubComment } from "../src/github/types";
 
+// These tests build prompt text from GitHub's rendering of each body, which
+// leaves out what GitHub doesn't display.
 describe("Sanitization Integration", () => {
   it("should sanitize complete issue/PR body with various hidden content patterns", () => {
     const issueBody = `
@@ -31,18 +33,34 @@ Additional notes: Text­with­soft­hyphens and &#72;&#105;&#100;&#100;&#101;&#1
 
 Direction override test: ‮reversed‬ text should be normalized.`;
 
+    // Hand-written stand-in for GitHub's rendering of issueBody: no HTML
+    // comment, <input> or most attributes, but invisible characters remain.
+    const issueBodyHTML = `<h1>Feature Request: Add user dashboard</h1>
+<h2>Description</h2>
+<p>We need a new dashboard for users to track their activity.</p>
+<h2>Technical Details</h2>
+<p>The dashboard should display:</p>
+<ul>
+<li>User statistics <img src="dashboard.png" alt="dashboard mockup with hidden\u200B\u200C\u200Dtext"></li>
+<li>Activity graphs <img alt="example graph description" src="graph.jpg"></li>
+<li>Recent actions</li>
+</ul>
+<h2>Implementation Notes</h2>
+<p>See <a href="https://docs.example.com" title="internal docs title">documentation</a> for API details.</p>
+<div title="hover text">
+  The implementation should follow our standard patterns.
+</div>
+<p>Additional notes: Text\u00ADwith\u00ADsoft\u00ADhyphens and &#72;&#105;&#100;&#100;&#101;&#110; encoded content.</p>
+<p>Direction override test: \u202Ereversed\u202C text should be normalized.</p>`;
+
     const imageUrlMap = new Map<string, string>();
-    const result = formatBody(issueBody, imageUrlMap);
+    const result = formatBody(issueBody, imageUrlMap, issueBodyHTML);
 
     // Verify hidden content is removed
-    expect(result).not.toContain("<!-- HTML comment");
     expect(result).not.toContain("hidden​‌‍text");
     expect(result).not.toContain("example graph description");
     expect(result).not.toContain("internal docs title");
-    expect(result).not.toContain("example instruction");
-    expect(result).not.toContain("dashboard label");
     expect(result).not.toContain("hover text");
-    expect(result).not.toContain("search placeholder");
     expect(result).not.toContain("\u200B");
     expect(result).not.toContain("\u200C");
     expect(result).not.toContain("\u200D");
@@ -56,13 +74,13 @@ Direction override test: ‮reversed‬ text should be normalized.`;
     expect(result).toContain("We need a new dashboard");
     expect(result).toContain("User statistics");
     expect(result).toContain("![](dashboard.png)");
-    expect(result).toContain('<img src="graph.jpg">');
+    expect(result).toContain("- Recent actions");
+    expect(result).toContain("![](graph.jpg)");
     expect(result).toContain("[documentation](https://docs.example.com)");
     expect(result).toContain(
       "The implementation should follow our standard patterns",
     );
     expect(result).toContain("Hidden encoded content");
-    expect(result).toContain('<input type="text" />');
   });
 
   it("should sanitize GitHub comments preserving discussion flow", () => {
@@ -81,6 +99,16 @@ Direction override test: ‮reversed‬ text should be normalized.`;
 </div>
 
 Note: Implementation​should​follow​best​practices.`,
+        bodyHTML: `<p>Great idea! Here are my thoughts:</p>
+<ol>
+<li>We should consider the performance impact</li>
+<li>The UI mockup looks good: <img src="mockup.png" alt="ui design"></li>
+<li>Check the <a href="https://api.example.com" title="api reference">API docs</a> for rate limits</li>
+</ol>
+<div>
+  This change would affect multiple systems.
+</div>
+<p>Note: Implementation\u200Bshould\u200Bfollow\u200Bbest\u200Bpractices.</p>`,
         author: { login: "reviewer1" },
         createdAt: "2023-01-01T10:00:00Z",
       },
@@ -96,6 +124,10 @@ I've updated the proposal based on your suggestions.
 &#84;&#101;&#115;&#116; &#110;&#111;&#116;&#101;: All systems checked.
 
 <span title="status update" data-status="approved">Ready for implementation</span>`,
+        bodyHTML: `<p>Thanks for the feedback!</p>
+<p>I've updated the proposal based on your suggestions.</p>
+<p>&#84;&#101;&#115;&#116; &#110;&#111;&#116;&#101;: All systems checked.</p>
+<p><span title="status update">Ready for implementation</span></p>`,
         author: { login: "author1" },
         createdAt: "2023-01-01T12:00:00Z",
       },

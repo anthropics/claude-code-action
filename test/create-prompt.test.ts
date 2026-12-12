@@ -21,6 +21,7 @@ describe("generatePrompt", () => {
     contextData: {
       title: "Test PR",
       body: "This is a test PR",
+      bodyHTML: "<p>This is a test PR</p>",
       author: { login: "testuser" },
       state: "OPEN",
       labels: { nodes: [] },
@@ -63,6 +64,7 @@ describe("generatePrompt", () => {
             id: "comment1",
             databaseId: "123456",
             body: "First comment",
+            bodyHTML: "<p>First comment</p>",
             author: { login: "user1" },
             createdAt: "2023-01-01T01:00:00Z",
           },
@@ -74,6 +76,7 @@ describe("generatePrompt", () => {
             id: "review1",
             author: { login: "reviewer1" },
             body: "LGTM",
+            bodyHTML: "<p>LGTM</p>",
             state: "APPROVED",
             submittedAt: "2023-01-01T02:00:00Z",
             comments: {
@@ -88,6 +91,7 @@ describe("generatePrompt", () => {
         id: "comment1",
         databaseId: "123456",
         body: "First comment",
+        bodyHTML: "<p>First comment</p>",
         author: { login: "user1" },
         createdAt: "2023-01-01T01:00:00Z",
       },
@@ -95,6 +99,7 @@ describe("generatePrompt", () => {
         id: "comment2",
         databaseId: "123457",
         body: "@claude help me",
+        bodyHTML: "<p>@claude help me</p>",
         author: { login: "user2" },
         createdAt: "2023-01-01T01:30:00Z",
       },
@@ -116,6 +121,7 @@ describe("generatePrompt", () => {
           databaseId: "400001",
           author: { login: "reviewer1" },
           body: "LGTM",
+          bodyHTML: "<p>LGTM</p>",
           state: "APPROVED",
           submittedAt: "2023-01-01T02:00:00Z",
           comments: {
@@ -126,6 +132,96 @@ describe("generatePrompt", () => {
     },
     imageUrlMap: new Map<string, string>(),
   };
+
+  test.each([
+    ["default", "false"],
+    ["simple", "true"],
+  ])(
+    "keeps the trigger comment as typed in the %s prompt",
+    async (_name, simple) => {
+      const previous = process.env.USE_SIMPLE_PROMPT;
+      process.env.USE_SIMPLE_PROMPT = simple;
+      try {
+        const prompt = await generatePrompt(
+          {
+            repository: "owner/repo",
+            claudeCommentId: "12345",
+            triggerPhrase: "@claude",
+            eventData: {
+              eventName: "issue_comment",
+              commentId: "67890",
+              isPR: false,
+              baseBranch: "main",
+              claudeBranch: "claude/issue-67890-20240101-1200",
+              issueNumber: "67890",
+              commentBody: "@claude return Promise<OrderView>\n\non:\n  push:",
+            },
+          },
+          mockGitHubData,
+          false,
+          "tag",
+        );
+
+        expect(prompt).toContain(
+          "@claude return Promise<OrderView>\n\non:\n  push:",
+        );
+      } finally {
+        if (previous === undefined) delete process.env.USE_SIMPLE_PROMPT;
+        else process.env.USE_SIMPLE_PROMPT = previous;
+      }
+    },
+  );
+
+  test.each([
+    ["issues", "writer", true],
+    ["issues", "someone-else", false],
+    ["pull_request", "writer", true],
+    ["issue_comment", "writer", false],
+  ])(
+    "on an %s event that writer triggers, a body by %s is kept as typed: %p",
+    (eventName, author, asTyped) => {
+      const previous = process.env.USE_SIMPLE_PROMPT;
+      try {
+        for (const simple of ["false", "true"]) {
+          process.env.USE_SIMPLE_PROMPT = simple;
+          const prompt = generatePrompt(
+            {
+              repository: "owner/repo",
+              claudeCommentId: "12345",
+              triggerPhrase: "@claude",
+              githubContext: { actor: "writer", inputs: {} },
+              eventData: {
+                eventName,
+                eventAction: "opened",
+                isPR: eventName === "pull_request",
+                prNumber: "1",
+                issueNumber: "1",
+                commentBody: "@claude fix",
+                baseBranch: "main",
+                claudeBranch: "claude/issue-1",
+              },
+            } as any,
+            {
+              ...mockGitHubData,
+              contextData: {
+                ...mockGitHubData.contextData,
+                author: { __typename: "User", login: author },
+                body: "@claude return Promise<OrderView>",
+                bodyHTML: "<p>@claude return Promise</p>",
+              },
+            } as any,
+            false,
+            "tag",
+          );
+          const body = asTyped ? "Promise<OrderView>" : "Promise";
+          expect(prompt).toContain(`_body>\n@claude return ${body}\n</`);
+        }
+      } finally {
+        if (previous === undefined) delete process.env.USE_SIMPLE_PROMPT;
+        else process.env.USE_SIMPLE_PROMPT = previous;
+      }
+    },
+  );
 
   test("should generate prompt for issue_comment event", async () => {
     const envVars: PreparedContext = {
@@ -403,6 +499,7 @@ describe("generatePrompt", () => {
       contextData: {
         title: "Bug: Login form broken",
         body: "The login form is not working",
+        bodyHTML: "<p>The login form is not working</p>",
         author: { login: "testuser" },
         state: "OPEN",
         labels: { nodes: [] },
@@ -1412,6 +1509,7 @@ describe("extractUserRequestFromContext", () => {
       {
         contextData: {
           body: "A bug. @claude /deploy now",
+          bodyHTML: "<p>A bug. @claude /deploy now</p>",
           author: bodyAuthor
             ? { __typename: typename, login: bodyAuthor }
             : null,
