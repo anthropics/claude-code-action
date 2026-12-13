@@ -1,11 +1,19 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "child_process";
-import { mkdirSync, mkdtempSync, rmSync, statSync } from "fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
   configureGitAuth,
   replaceCheckoutCredentials,
+  restoreOriginalOriginUrl,
 } from "../src/github/operations/git-config";
 import { GITHUB_SERVER_URL } from "../src/github/api/config";
 import { createMockAutomationContext } from "./mockContext";
@@ -242,6 +250,162 @@ describe("git-config", () => {
       ).resolves.toBeUndefined();
 
       expect(remoteUrl()).toContain("x-access-token:test-token@");
+    });
+  });
+
+  describe("origin URL capture for the post-step restore", () => {
+    const CHECKOUT_URL = `https://${SERVER.host}/test-owner/test-repo`;
+    let originalGithubState: string | undefined;
+    let stateFile: string;
+
+    beforeEach(() => {
+      originalGithubState = process.env.GITHUB_STATE;
+      stateFile = join(tempDir, "github-state");
+      // The runner pre-creates the state file; issueFileCommand requires it
+      writeFileSync(stateFile, "");
+      process.env.GITHUB_STATE = stateFile;
+      // The URL actions/checkout sets up: no credentials, no .git suffix
+      git(["remote", "set-url", "origin", CHECKOUT_URL]);
+    });
+
+    afterEach(() => {
+      restoreEnv("GITHUB_STATE", originalGithubState);
+    });
+
+    function savedStateContents(): string {
+      try {
+        return readFileSync(stateFile, "utf8");
+      } catch {
+        return "";
+      }
+    }
+
+    test("saves the pre-rewrite origin URL as action state (default branch)", async () => {
+      await replaceCheckoutCredentials(
+        "test-token",
+        createMockAutomationContext(),
+      );
+
+      expect(remoteUrl()).toBe(
+        `https://x-access-token:test-token@${SERVER.host}/test-owner/test-repo.git`,
+      );
+      expect(savedStateContents()).toContain("original-origin-url");
+      expect(savedStateContents()).toContain(CHECKOUT_URL);
+    });
+
+    test("saves the pre-rewrite origin URL as action state (helper branch)", async () => {
+      process.env.ALLOWED_NON_WRITE_USERS = "someone";
+
+      await replaceCheckoutCredentials(
+        "helper-token",
+        createMockAutomationContext(),
+      );
+
+      expect(savedStateContents()).toContain(CHECKOUT_URL);
+    });
+
+    test("a second call does not overwrite the saved URL with the rewritten one", async () => {
+      await replaceCheckoutCredentials(
+        "test-token",
+        createMockAutomationContext(),
+      );
+      await replaceCheckoutCredentials(
+        "test-token",
+        createMockAutomationContext(),
+      );
+
+      const contents = savedStateContents();
+      expect(contents).toContain(CHECKOUT_URL);
+      expect(contents).not.toContain("x-access-token:test-token@");
+    });
+  });
+
+  describe("restoreOriginalOriginUrl", () => {
+    const CHECKOUT_URL = `https://${SERVER.host}/test-owner/test-repo`;
+    // @actions/core v2 looks the name up verbatim: STATE_<name as saved>
+    const STATE_ENV = "STATE_original-origin-url";
+    let originalGithubState: string | undefined;
+    let originalStateEnv: string | undefined;
+
+    beforeEach(() => {
+      originalGithubState = process.env.GITHUB_STATE;
+      originalStateEnv = process.env[STATE_ENV];
+      // The runner pre-creates the state file; issueFileCommand requires it
+      writeFileSync(join(tempDir, "github-state"), "");
+      process.env.GITHUB_STATE = join(tempDir, "github-state");
+      delete process.env[STATE_ENV];
+      git(["remote", "set-url", "origin", CHECKOUT_URL]);
+    });
+
+    afterEach(() => {
+      restoreEnv("GITHUB_STATE", originalGithubState);
+      restoreEnv(STATE_ENV, originalStateEnv);
+    });
+
+    // The runner exposes state saved by the main step to the action's
+    // post steps as STATE_* environment variables.
+    function exposeSavedState(url: string) {
+      process.env[STATE_ENV] = url;
+    }
+
+    test("restores the checkout URL after the default-branch rewrite", async () => {
+      await replaceCheckoutCredentials(
+        "test-token",
+        createMockAutomationContext(),
+      );
+      expect(remoteUrl()).not.toBe(CHECKOUT_URL);
+
+      exposeSavedState(CHECKOUT_URL);
+      await restoreOriginalOriginUrl();
+
+      expect(remoteUrl()).toBe(CHECKOUT_URL);
+    });
+
+    test("restores the checkout URL after the helper-branch rewrite", async () => {
+      process.env.ALLOWED_NON_WRITE_USERS = "someone";
+      await replaceCheckoutCredentials(
+        "helper-token",
+        createMockAutomationContext(),
+      );
+      expect(remoteUrl()).not.toBe(CHECKOUT_URL);
+
+      exposeSavedState(CHECKOUT_URL);
+      await restoreOriginalOriginUrl();
+
+      expect(remoteUrl()).toBe(CHECKOUT_URL);
+    });
+
+    test("restores an SSH origin verbatim", async () => {
+      const sshUrl = `git@${SERVER.host}:test-owner/test-repo.git`;
+      git(["remote", "set-url", "origin", sshUrl]);
+      await replaceCheckoutCredentials(
+        "test-token",
+        createMockAutomationContext(),
+      );
+      expect(remoteUrl()).not.toBe(sshUrl);
+
+      exposeSavedState(sshUrl);
+      await restoreOriginalOriginUrl();
+
+      expect(remoteUrl()).toBe(sshUrl);
+    });
+
+    test("is a no-op when no state was saved", async () => {
+      await expect(restoreOriginalOriginUrl()).resolves.toBeUndefined();
+      expect(remoteUrl()).toBe(CHECKOUT_URL);
+    });
+
+    test("re-adds the origin remote if it was removed after the rewrite", async () => {
+      await replaceCheckoutCredentials(
+        "test-token",
+        createMockAutomationContext(),
+      );
+      git(["remote", "remove", "origin"]);
+
+      exposeSavedState(CHECKOUT_URL);
+      await restoreOriginalOriginUrl();
+
+      expect(remoteUrl()).toBe(CHECKOUT_URL);
     });
   });
 
