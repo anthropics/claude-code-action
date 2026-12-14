@@ -101,10 +101,12 @@ function decodeEntities(text: string): string {
 }
 
 // Backticks to quote text that may hold backticks of its own: longer than any
-// run inside it, and never shorter than the minimum its place needs.
+// run inside it, and never shorter than the minimum its place needs. The runs
+// are counted as the text reads once invisible characters are taken out, since
+// that happens to the prompt after this and would join runs they kept apart.
 function backticks(text: string, minimum: number): string {
   let longest = 0;
-  for (const run of text.match(/`+/g) ?? []) {
+  for (const run of stripInvisibleCharacters(text).match(/`+/g) ?? []) {
     longest = Math.max(longest, run.length);
   }
   return "`".repeat(Math.max(minimum, longest + 1));
@@ -124,12 +126,15 @@ function codeSpan(code: string): string {
   const text = code.replace(/\r?\n/g, " ");
   const delimiter = backticks(text, 1);
   // One space is stripped from each end only when both ends have one and the
-  // span isn't all spaces; an edge backtick would otherwise meet the delimiter.
+  // span isn't all spaces; an edge backtick would otherwise meet the
+  // delimiter. The edges are read without invisible characters, for the same
+  // reason the delimiter is.
+  const visible = stripInvisibleCharacters(text);
   const padded =
-    /\S/.test(text) &&
-    (text.startsWith("`") ||
-      text.endsWith("`") ||
-      (text.startsWith(" ") && text.endsWith(" ")));
+    /\S/.test(visible) &&
+    (visible.startsWith("`") ||
+      visible.endsWith("`") ||
+      (visible.startsWith(" ") && visible.endsWith(" ")));
   const pad = padded ? " " : "";
   return `${delimiter}${pad}${text}${pad}${delimiter}`;
 }
@@ -153,6 +158,7 @@ export function githubHtmlToText(
   };
   let skipping = 0;
   let inPre = 0;
+  let inCode = 0;
   let pendingText = "";
   // Text sent by email keeps its line breaks.
   let inEmail = 0;
@@ -284,16 +290,17 @@ export function githubHtmlToText(
         return;
       }
       case "code":
-        if (!inPre && el.canHaveContent) {
+        // A <code> inside another is written as part of the outer one.
+        if (!inPre && !inCode && el.canHaveContent) {
           // The span's own text, so that its delimiter can be as long as the
           // backticks inside it need.
+          inCode++;
           frames.push({ tag, text: "" });
           end(() => {
+            inCode--;
             const code = frames.pop()!.text;
-            // A span showing nothing would leave bare backticks behind.
-            if (VISIBLE.test(stripInvisibleCharacters(code))) {
-              write(codeSpan(code));
-            }
+            // Nothing left to quote would leave bare backticks behind.
+            if (stripInvisibleCharacters(code) !== "") write(codeSpan(code));
           });
         }
         return;

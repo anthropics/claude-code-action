@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { githubHtmlToText } from "../src/github/utils/html-to-text";
+import { stripInvisibleCharacters } from "../src/github/utils/sanitizer";
 
 // Hand-written HTML modelled on what GitHub renders for issues and comments.
 describe("githubHtmlToText", () => {
@@ -42,6 +43,24 @@ describe("githubHtmlToText", () => {
 
   it("keeps the spaces at the edges of a code span", () => {
     expect(githubHtmlToText("<p>x <code> y </code> z</p>")).toBe("x `  y  ` z");
+  });
+
+  it("keeps a code span that shows only a space", () => {
+    expect(githubHtmlToText("<p>split on <code> </code> here</p>")).toBe(
+      "split on ` ` here",
+    );
+  });
+
+  it("writes code inside code as one span", () => {
+    const nested = `<p>${"<code>".repeat(50)}x${"</code>".repeat(50)}</p>`;
+    expect(githubHtmlToText(nested)).toBe("`x`");
+  });
+
+  it("counts backticks as they read once invisible characters are gone", () => {
+    // The prompt has those characters taken out after this, which would
+    // otherwise join the runs they keep apart and leave a bare fence behind.
+    const text = githubHtmlToText("<p><code>​`​</code></p>");
+    expect(stripInvisibleCharacters(text)).toBe("`` ` ``");
   });
 
   it("turns a highlighted code block back into a fence", () => {
