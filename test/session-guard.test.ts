@@ -797,6 +797,7 @@ describe("session guard", () => {
       let file: string;
 
       beforeEach(() => {
+        process.env.RUNNER_TEMP = dir;
         file = join(dir, "git-credentials-1.config");
         git("config", "--file", file, KEY, header("checkout-token"));
         // As checkout v6 does, also for a path that doesn't exist
@@ -836,26 +837,61 @@ describe("session guard", () => {
         );
       });
 
-      test("submodules lose the header and keep its token", () => {
+      test("a submodule that shares the header keeps its token", () => {
+        const helperKey = "credential.https://example.com:8443.helper";
+        const [shared, other] = ["shared", "other"].map((name) => {
+          const module = join(dir, "repo", ".git", "modules", name);
+          git("init", "-q", "--bare", module);
+          return join(module, "config");
+        });
+        git("config", "--file", shared!, "includeIf.gitdir:/x.path", file);
+        const before = readFileSync(shared!, "utf8");
+        const otherBefore = readFileSync(other!, "utf8");
+        const restore = snapshotSessionFiles(hide);
+        expect(
+          git("config", "--file", shared!, "--get-all", helperKey),
+        ).toContain("git-credentials-session-");
+        // It didn't have the header, so its credentials stay
+        expect(readFileSync(other!, "utf8")).toBe(otherBefore);
+        git("config", "--file", shared!, "core.worktree", "/moved");
+        restore();
+        expect(readFileSync(shared!, "utf8")).not.toContain("helper");
+        expect(readFileSync(shared!, "utf8")).toContain("/moved");
+        expect(readFileSync(shared!, "utf8")).toContain(
+          before.trim().slice(0, 20),
+        );
+      });
+
+      test("doesn't use the token of a submodule here", () => {
+        git("config", "--file", file, "--unset-all", KEY);
         const module = join(dir, "repo", ".git", "modules", "lib");
         git("init", "-q", "--bare", module);
-        // As before checkout v6
-        const moduleConfig = join(module, "config");
-        git("config", "--file", moduleConfig, KEY, header("checkout-token"));
-        const before = readFileSync(moduleConfig, "utf8");
+        git(
+          "config",
+          "--file",
+          join(module, "config"),
+          KEY,
+          header("lib-token"),
+        );
+        hide();
+        expect(fill("username=x-access-token\n")).toContain(
+          "password=the-token\n",
+        );
+        expect(git("config", "--file", join(module, "config"), KEY)).toContain(
+          "basic",
+        );
+      });
+
+      test("keeps the token out of the environment, in a file for the session", () => {
         const restore = snapshotSessionFiles(hide);
-        expect(readFileSync(moduleConfig, "utf8")).not.toContain("basic");
-        expect(
-          git(
-            "config",
-            "--file",
-            moduleConfig,
-            "--get-all",
-            "credential.https://example.com:8443.helper",
-          ),
-        ).toContain("CLAUDE_ACTION_CHECKOUT_TOKEN");
+        expect(JSON.stringify(process.env)).not.toContain("checkout-token");
+        const tokenFile = join(
+          process.env.RUNNER_TEMP!,
+          `git-credentials-session-${process.pid}.config`,
+        );
+        expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
         restore();
-        expect(readFileSync(moduleConfig, "utf8")).toBe(before);
+        expect(existsSync(tokenFile)).toBe(false);
       });
 
       test("does so when origin's URL has no token", () => {
@@ -865,7 +901,6 @@ describe("session guard", () => {
       });
 
       test("leaves the helper that the action set for the server", () => {
-        delete process.env.CLAUDE_ACTION_CHECKOUT_TOKEN;
         const key = "credential.https://example.com:8443.helper";
         git("config", key, "!f() { echo username=x; echo password=own; }; f");
         hideGitTokens("the-token", "https://example.com:8443", {
@@ -875,8 +910,9 @@ describe("session guard", () => {
         expect(git("config", "--local", "--get-all", key)).not.toContain(
           "CLAUDE_ACTION",
         );
-        // Claude could read it there, and git has no use for it
-        expect(process.env.CLAUDE_ACTION_CHECKOUT_TOKEN).toBeUndefined();
+        expect(git("config", "--local", "--get-all", key)).not.toContain(
+          "git-credentials",
+        );
       });
 
       test("replaces a helper that an earlier step left", () => {
@@ -891,28 +927,8 @@ describe("session guard", () => {
         expect(git("config", "--global", "--get", KEY)).toContain("basic");
       });
 
-      test("leaves a submodule's header with a token of its own", () => {
-        const module = join(dir, "repo", ".git", "modules", "lib");
-        git("init", "-q", "--bare", module);
-        const moduleConfig = join(module, "config");
-        git("config", "--file", moduleConfig, KEY, header("own-token"));
-        hide();
-        expect(readFileSync(moduleConfig, "utf8")).toContain(
-          header("own-token"),
-        );
-      });
-
-      test("says nothing when a session removes a submodule", () => {
-        const module = join(dir, "repo", ".git", "modules", "lib");
-        git("init", "-q", "--bare", module);
-        const restore = snapshotSessionFiles(hide);
-        rmSync(module, { recursive: true });
-        restore();
-        expect(warnings()).toEqual([]);
-      });
-
       test("leaves a header that isn't checkout's", () => {
-        git("config", "--file", file, KEY, "X-Custom: value");
+        git("config", "--file", file, "--add", KEY, "X-Custom: value");
         hide();
         expect(git("config", "--get", KEY)).toContain("X-Custom");
       });

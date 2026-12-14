@@ -491,10 +491,15 @@ async function run() {
     const { allowedBots } = context.inputs;
     restoreSessionFiles = snapshotSessionFiles(() => {
       // First, because git may not find a bare repository after the other.
-      hideGitTokens(sessionToken, new URL(GITHUB_SERVER_URL).origin, {
-        hasOwnHelper: !!(process.env.ALLOWED_NON_WRITE_USERS || allowedBots),
-      });
+      const undo = hideGitTokens(
+        sessionToken,
+        new URL(GITHUB_SERVER_URL).origin,
+        {
+          hasOwnHelper: !!(process.env.ALLOWED_NON_WRITE_USERS || allowedBots),
+        },
+      );
       prepareGitForSession({ hooks: hooksOff });
+      return undo;
     });
 
     let claudeResult: ClaudeRunResult;

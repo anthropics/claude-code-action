@@ -3,7 +3,6 @@ import { execFileSync } from "child_process";
 import {
   closeSync,
   constants,
-  existsSync,
   fchmodSync,
   fchownSync,
   fstatSync,
@@ -17,7 +16,7 @@ import {
   rmSync,
   writeFileSync,
 } from "fs";
-import { homedir } from "os";
+import { homedir, tmpdir } from "os";
 import {
   basename,
   dirname,
@@ -35,8 +34,6 @@ type TrackedFile = {
   path: string;
   isWritten?: boolean;
   keepsWrites?: boolean;
-  // Along with its directory
-  isRemovable?: boolean;
 };
 
 // "opaque" is anything that can't be saved and compared: a directory, a FIFO, a
@@ -154,20 +151,13 @@ function filesLaterStepsTrust(): TrackedFile[] {
   });
 
   const seen = new Set<string>();
-  const submodules = submoduleConfigFiles().map((path) => ({
-    label: "a submodule's git config",
-    path,
-    isRemovable: true,
-  }));
 
-  return [...named, ...gitConfigFilesInUse(), ...submodules, ...written].filter(
-    ({ path }) => {
-      const absolute = resolve(path);
-      if (seen.has(absolute)) return false;
-      seen.add(absolute);
-      return true;
-    },
-  );
+  return [...named, ...gitConfigFilesInUse(), ...written].filter(({ path }) => {
+    const absolute = resolve(path);
+    if (seen.has(absolute)) return false;
+    seen.add(absolute);
+    return true;
+  });
 }
 
 function holdsWorkspace(directory: string): boolean {
@@ -350,19 +340,27 @@ function writeAsBefore(path: string, before: FileSnapshot): void {
  * sandbox: code running as the runner's user can stop the action before it
  * restores anything.
  */
-export function snapshotSessionFiles(beforeSession?: () => void): () => void {
+export function snapshotSessionFiles(
+  beforeSession?: () => (() => void) | void,
+): () => void {
   const files = filesLaterStepsTrust();
   const snapshots = files.map(readSnapshot);
   // What the action changes for the session goes back too, without a warning.
-  beforeSession?.();
+  const undo = beforeSession?.();
   const atStart = files.map(readSnapshot);
 
   return () => {
+    try {
+      undo?.();
+    } catch (error) {
+      core.warning(
+        `Could not undo the session's git settings (${codeOf(error)})`,
+      );
+    }
     const restored: string[] = [];
     for (const [index, before] of snapshots.entries()) {
       try {
         const now = readSnapshot(before);
-        if (before.isRemovable && !existsSync(dirname(before.path))) continue;
         const isOwnFile = before.isWritten && isItsOwnFile(before);
         if (isOwnFile && before.keepsWrites) continue;
         // The file it leads to can have the same content so far.
@@ -547,78 +545,121 @@ export function prepareGitForSession({ hooks }: { hooks: boolean }): void {
   }
 }
 
-/** The config files of this repository's submodules, which git doesn't read here. */
-function submoduleConfigFiles(): string[] {
+/** The config files of submodules that include one of these files. */
+function submoduleConfigsIncluding(files: string[]): string[] {
   const modules = resolveGitPath("modules");
   if (!modules) return [];
+  let configs: string[];
   try {
-    return readdirSync(modules, { recursive: true, encoding: "utf8" })
+    configs = readdirSync(modules, { recursive: true, encoding: "utf8" })
       .filter((path) => basename(path) === "config")
-      .map((path) => join(modules, path))
-      .filter((path) => existsSync(join(dirname(path), "objects")));
+      .map((path) => join(modules, path));
   } catch {
     return []; // There are none
   }
+  return configs.filter((config) => {
+    const pattern = "^include(if\\..*)?\\.path$";
+    const args = ["--file", config, "-z", "--get-regexp", pattern];
+    const includes = gitOutput("config", ...args)?.split("\0") ?? [];
+    return includes.some((entry) =>
+      files.includes(entry.slice(entry.indexOf("\n") + 1)),
+    );
+  });
 }
 
 /**
- * Takes the header that actions/checkout set to authenticate out of the config of the
- * repository and its submodules, and returns the token in it. Since checkout v6 it is
- * in a file that the config includes, where replaceCheckoutCredentials doesn't find it.
+ * Takes the header that actions/checkout set to authenticate out of the repository's
+ * config. Since checkout v6 it is in a file that the config includes, where
+ * replaceCheckoutCredentials doesn't find it.
  */
-function takeCheckoutToken(server: string): string | undefined {
+function takeCheckoutHeader(
+  server: string,
+): { token: string; files: string[] } | undefined {
   const key = `http.${server}/.extraheader`;
-  const findTokens = (...source: string[]): [string, string][] => {
-    const args = [...source, "--includes", "--show-origin", "-z"];
-    const parts =
-      gitOutput("config", ...args, "--get-all", key)?.split("\0") ?? [];
-    return parts.flatMap((origin, index) => {
-      const header = parts[index + 1]?.match(/^authorization: basic (\S+)$/i);
-      if (!header || !origin.startsWith("file:")) return [];
-      const [username, password] = Buffer.from(header[1]!, "base64")
-        .toString()
-        .split(":", 2);
-      return username === "x-access-token" && password
-        ? [[origin.slice("file:".length), password] as [string, string]]
-        : [];
-    });
-  };
-  const found = [
-    ...findTokens("--local"),
-    ...submoduleConfigFiles().flatMap((file) => findTokens("--file", file)),
-  ];
-  const token = found[0]?.[1];
-  // One that differs is for a submodule that a workflow gave a token of its own.
-  const files = found.filter(([, other]) => other === token);
-  for (const file of new Set(files.map(([path]) => path))) {
-    const header = "^[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]: ";
+  const args = ["--local", "--includes", "--show-origin", "-z"];
+  const parts =
+    gitOutput("config", ...args, "--get-all", key)?.split("\0") ?? [];
+  let token: string | undefined;
+  const files = new Set<string>();
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const header = parts[i + 1]!.match(/^authorization: basic (\S+)$/i);
+    if (!header || !parts[i]!.startsWith("file:")) continue;
+    const [username, password] = Buffer.from(header[1]!, "base64")
+      .toString()
+      .split(":", 2);
+    if (username !== "x-access-token" || !password) continue;
+    token = password;
+    // Git gives a path in the repository relative to its root
+    files.add(resolve(parts[i]!.slice("file:".length)));
+  }
+  if (!token) return undefined;
+  const header = "^[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]: ";
+  for (const file of files) {
     if (
       gitOutput("config", "--file", file, "--unset-all", key, header) === null
     ) {
       core.warning("Could not take checkout's token out of git's config");
     }
   }
-  return token;
+  return { token, files: [...files] };
+}
+
+/**
+ * Keeps git using checkout's token without its header, in the repository and in the
+ * submodules that shared the header. The token is in a file that tokenFileDenyRules
+ * covers. It stays if the run is killed, so that later steps can still use git.
+ */
+function useCheckoutToken(
+  { token, files }: { token: string; files: string[] },
+  server: string,
+  hasOwnHelper: boolean,
+): () => void {
+  const key = `credential.${server}.helper`;
+  const submodules = submoduleConfigsIncluding(files).filter(
+    // One that has a helper for the server uses that
+    (config) => gitOutput("config", "--file", config, key) === null,
+  );
+  let helper = hasOwnHelper ? gitOutput("config", "--local", key) : null;
+  let tokenFile: string | undefined;
+  if (!hasOwnHelper) {
+    const temp = process.env.RUNNER_TEMP || tmpdir();
+    tokenFile = join(temp, `git-credentials-session-${process.pid}.config`);
+    rmSync(tokenFile, { force: true });
+    writeFileSync(tokenFile, token, { mode: 0o600, flag: "wx" });
+    // Git runs it through sh, which would strip Windows backslashes.
+    const path = tokenFile.replaceAll("\\", "/").replaceAll("'", "'\\''");
+    helper = `!f() { [ "$1" != get ] || [ ! -f '${path}' ] || printf "username=x-access-token\\npassword=%s\\n" "$(cat '${path}')"; }; f`;
+  }
+  const scopes = submodules.map((config) => ["--file", config]);
+  if (!hasOwnHelper) scopes.push(["--local"]);
+  if (
+    !helper ||
+    scopes.map((scope) => setHelper(scope, key, helper)).includes(false)
+  ) {
+    core.warning("Could not give git a token in place of checkout's header");
+  }
+
+  return () => {
+    for (const config of submodules) {
+      gitOutput("config", "--file", config, "--unset-all", key);
+    }
+    if (tokenFile) rmSync(tokenFile, { force: true, recursive: true });
+  };
 }
 
 /**
  * Takes the tokens out of git's config for the session, where Claude could read them:
  * the action's from origin's URL, and the one that actions/checkout left. Git gets them
- * from the environment instead, and snapshotSessionFiles puts the config back for later
- * steps. With hasOwnHelper, the action has set a helper for the server, and git gets the
- * action's token in place of checkout's.
+ * elsewhere instead. snapshotSessionFiles puts the config back for later steps, and the
+ * returned function undoes the rest. With hasOwnHelper, the action has set a helper
+ * for the server, and git gets the action's token in place of checkout's.
  */
 export function hideGitTokens(
   githubToken: string,
   server: string,
   { hasOwnHelper = false } = {},
-): void {
-  const checkoutToken = takeCheckoutToken(server);
-  const serverKey = `credential.${server}.helper`;
-  const ownHelper = hasOwnHelper
-    ? gitOutput("config", "--local", serverKey)
-    : null;
-
+): () => void {
+  const checkout = takeCheckoutHeader(server);
   let url: URL | undefined;
   try {
     url = new URL(gitOutput("config", "--local", "remote.origin.url") ?? "");
@@ -629,38 +670,26 @@ export function hideGitTokens(
     url.password = "";
     // Not GH_TOKEN, which the settings input can change for the session.
     process.env.CLAUDE_ACTION_GIT_TOKEN = githubToken;
+    const helper =
+      '!f() { t="${CLAUDE_ACTION_GIT_TOKEN:-$GH_TOKEN}"; [ "$1" != get ] || [ -z "$t" ] || echo "password=$t"; }; f';
     // Only for URLs with this username, so that other repositories on the server keep
     // the credentials they have.
     const key = `credential.${url.origin.replace("//", `//${url.username}@`)}.helper`;
     const isHidden =
-      setHelper(["--local"], key, tokenHelper("CLAUDE_ACTION_GIT_TOKEN")) &&
+      setHelper(["--local"], key, helper) &&
       gitOutput("config", "--local", "remote.origin.url", url.href) !== null;
     if (!isHidden) {
       core.warning("Could not take the GitHub token out of git's config");
     }
     // Submodules whose URL is relative to origin's need it too.
-    if (!setHelper(["--global"], key, tokenHelper("CLAUDE_ACTION_GIT_TOKEN"))) {
+    if (!setHelper(["--global"], key, helper)) {
       core.warning("Could not give git the GitHub token for submodules");
     }
   }
 
-  if (checkoutToken) {
-    const helper = ownHelper ?? tokenHelper("CLAUDE_ACTION_CHECKOUT_TOKEN");
-    if (!ownHelper) process.env.CLAUDE_ACTION_CHECKOUT_TOKEN = checkoutToken;
-    // After the one above, because git sends a header rather than a URL's token. Like
-    // the header, it is only for this repository and its submodules.
-    const results = [
-      ...(ownHelper ? [] : [["--local"]]),
-      ...submoduleConfigFiles().map((file) => ["--file", file]),
-    ].map((scope) => setHelper(scope, serverKey, helper));
-    if (results.includes(false))
-      core.warning("Could not give git checkout's token");
-  }
+  // After the one above, because git sends a header rather than a URL's token.
+  return checkout ? useCheckoutToken(checkout, server, hasOwnHelper) : () => {};
 }
-
-/** A credential helper that answers with the token in an environment variable. */
-const tokenHelper = (variable: string): string =>
-  `!f() { t="\${${variable}:-$GH_TOKEN}"; [ "$1" != get ] || [ -z "$t" ] || printf "username=x-access-token\\npassword=%s\\n" "$t"; }; f`;
 
 /**
  * Sets the only credential helper for some URLs. The empty value turns off those set
