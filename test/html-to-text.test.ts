@@ -11,6 +11,39 @@ describe("githubHtmlToText", () => {
     ).toBe("See [the docs](https://example.com) and `Array<string>`, **now**.");
   });
 
+  it("quotes inline code that contains backticks", () => {
+    expect(githubHtmlToText("<p><code>`</code> is the delimiter.</p>")).toBe(
+      "`` ` `` is the delimiter.",
+    );
+    expect(githubHtmlToText("<p><code>``</code> opens.</p>")).toBe(
+      "``` `` ``` opens.",
+    );
+    expect(githubHtmlToText("<p><code>a`b</code> here.</p>")).toBe(
+      "``a`b`` here.",
+    );
+    expect(githubHtmlToText("<p><code>`a</code>, <code>b`</code>.</p>")).toBe(
+      "`` `a ``, `` b` ``.",
+    );
+  });
+
+  it("does not let a lone backtick open a code block", () => {
+    expect(githubHtmlToText("<p>one</p><p><code>`</code></p><p>two</p>")).toBe(
+      "one\n\n`` ` ``\n\ntwo",
+    );
+  });
+
+  it("keeps a code span on one line, so it can't open a code block", () => {
+    expect(
+      githubHtmlToText(
+        "<p><code>a<br>b``</code></p><p>trailing   </p><p></p><p></p><p>end</p>",
+      ),
+    ).toBe("``` a b`` ```\n\ntrailing\n\nend");
+  });
+
+  it("keeps the spaces at the edges of a code span", () => {
+    expect(githubHtmlToText("<p>x <code> y </code> z</p>")).toBe("x `  y  ` z");
+  });
+
   it("turns a highlighted code block back into a fence", () => {
     const html =
       '<div class="highlight highlight-source-ts notranslate position-relative overflow-auto" dir="auto"><pre><span class="pl-k">const</span> <span class="pl-s1">o</span> <span class="pl-c1">=</span> <span class="pl-kos">{</span> <span class="pl-kos">[</span><span class="pl-s1">key</span><span class="pl-kos">]</span>: <span class="pl-s1">value</span> <span class="pl-kos">}</span><span class="pl-kos">;</span></pre></div>';

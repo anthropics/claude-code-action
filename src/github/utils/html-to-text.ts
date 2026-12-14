@@ -100,14 +100,38 @@ function decodeEntities(text: string): string {
   );
 }
 
-// A code block, with a fence longer than any run of backticks in the code.
-function fenced(code: string, language: string): string {
-  let longest = 2;
-  for (const run of code.match(/`+/g) ?? []) {
+// Backticks to quote text that may hold backticks of its own: longer than any
+// run inside it, and never shorter than the minimum its place needs.
+function backticks(text: string, minimum: number): string {
+  let longest = 0;
+  for (const run of text.match(/`+/g) ?? []) {
     longest = Math.max(longest, run.length);
   }
-  const fence = "`".repeat(longest + 1);
+  return "`".repeat(Math.max(minimum, longest + 1));
+}
+
+// A code block, with a fence longer than any run of backticks in the code.
+function fenced(code: string, language: string): string {
+  const fence = backticks(code, 3);
   return `\n${fence}${language}\n${code}${fence}\n`;
+}
+
+// A code span. Markdown shows a line ending inside one as a space, so the span
+// is written on one line and can't be mistaken for a code block's fence. It
+// also strips one space from each end of a span that has one at both ends, so
+// padding keeps an edge backtick, or an edge space, as the page showed it.
+function codeSpan(code: string): string {
+  const text = code.replace(/\r?\n/g, " ");
+  const delimiter = backticks(text, 1);
+  // One space is stripped from each end only when both ends have one and the
+  // span isn't all spaces; an edge backtick would otherwise meet the delimiter.
+  const padded =
+    /\S/.test(text) &&
+    (text.startsWith("`") ||
+      text.endsWith("`") ||
+      (text.startsWith(" ") && text.endsWith(" ")));
+  const pad = padded ? " " : "";
+  return `${delimiter}${pad}${text}${pad}${delimiter}`;
 }
 
 export function githubHtmlToText(
@@ -260,9 +284,17 @@ export function githubHtmlToText(
         return;
       }
       case "code":
-        if (!inPre) {
-          write("`");
-          end(() => write("`"));
+        if (!inPre && el.canHaveContent) {
+          // The span's own text, so that its delimiter can be as long as the
+          // backticks inside it need.
+          frames.push({ tag, text: "" });
+          end(() => {
+            const code = frames.pop()!.text;
+            // A span showing nothing would leave bare backticks behind.
+            if (VISIBLE.test(stripInvisibleCharacters(code))) {
+              write(codeSpan(code));
+            }
+          });
         }
         return;
       case "a": {
@@ -442,7 +474,9 @@ export function githubHtmlToText(
       if (line === openFence) openFence = undefined;
       continue;
     }
-    openFence = /^`{3,}/.exec(line)?.[0];
+    // A fence opens a code block only on a line of its own, apart from the
+    // language; a long code span on its own line is not one.
+    openFence = /^(`{3,})[^`]*$/.exec(line)?.[1];
     const trimmed = line.trimEnd();
     if (trimmed === "" && (lines.length === 0 || lines.at(-1) === "")) continue;
     lines.push(trimmed);
