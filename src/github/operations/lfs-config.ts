@@ -14,14 +14,8 @@ const git = (args: string[], input?: Uint8Array): Buffer =>
     env: { ...process.env },
   });
 
-// A checkout on Windows can change the line endings.
 const digestOf = (content: Buffer): string =>
-  git(
-    ["hash-object", "--stdin"],
-    content.filter((byte) => byte !== 13),
-  )
-    .toString()
-    .trim();
+  git(["hash-object", "--stdin"], content).toString().trim();
 
 function exists(object: string): boolean {
   try {

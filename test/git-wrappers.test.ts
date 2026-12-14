@@ -538,7 +538,6 @@ describe("git wrappers", () => {
       test("go on when .lfsconfig is the one from before the session", () => {
         writeFileSync(lfsConfig(), BEFORE);
         add();
-        writeFileSync(lfsConfig(), BEFORE.replaceAll("\n", "\r\n"));
         expect(uploads(BEFORE)).toBe(true);
       });
 

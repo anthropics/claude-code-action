@@ -112,14 +112,6 @@ test("uploads when there is no .lfsconfig", async () => {
   expect(await cleanUp({})).toEqual(DONE);
 });
 
-test("uploads when only line endings differ, as after a checkout on Windows", async () => {
-  const session = () => {
-    git("config", "core.autocrlf", "true");
-    writeFileSync(".lfsconfig", TRUSTED.replaceAll("\n", "\r\n"));
-  };
-  expect(await cleanUp({ before: TRUSTED, session })).toEqual(DONE);
-});
-
 test.each([
   ["adds", undefined, () => writeFileSync(".lfsconfig", CHANGED)],
   ["changes", TRUSTED, () => writeFileSync(".lfsconfig", CHANGED)],

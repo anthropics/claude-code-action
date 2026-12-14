@@ -7,6 +7,7 @@ import { setupClaudeCodeSettings } from "./setup-claude-code-settings";
 import { validateEnvironmentVariables } from "./validate-env";
 import { installPlugins } from "./install-plugins";
 import { onCancel } from "./cancel";
+import { findProgramsOnPathOnly } from "./program-lookup";
 import { escapeConsoleOutput } from "./log";
 import { setExecutionFileOutputIfPresent } from "./execution-file";
 import { setupWorkloadIdentity } from "./workload-identity";
@@ -25,10 +26,7 @@ async function run() {
     ],
     () => isFinishing,
   );
-  // Windows otherwise looks for programs in the current directory before PATH.
-  if (process.platform === "win32") {
-    process.env.NoDefaultCurrentDirectoryInExePath = "1";
-  }
+  findProgramsOnPathOnly();
   try {
     // When workload identity federation is configured, fetch the GitHub OIDC
     // identity token and expose it to the CLI before validating auth env vars.

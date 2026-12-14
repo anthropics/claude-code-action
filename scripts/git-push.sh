@@ -55,12 +55,11 @@ lfs_config_digest() {
   if [[ -L "$file" || ( -e "$file" && ! -f "$file" ) ]]; then
     echo other
   elif [[ -e "$file" ]]; then
-    tr -d '\r' <"$file" | git "${git_args[@]}" hash-object --stdin
+    git "${git_args[@]}" hash-object --stdin <"$file"
   else
     for object in :.lfsconfig HEAD:.lfsconfig; do
       if git "${git_args[@]}" cat-file -e "$object" 2>/dev/null; then
-        git "${git_args[@]}" cat-file blob "$object" | tr -d '\r' |
-          git "${git_args[@]}" hash-object --stdin
+        git "${git_args[@]}" cat-file blob "$object" | git "${git_args[@]}" hash-object --stdin
         return
       fi
     done

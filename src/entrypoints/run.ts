@@ -83,6 +83,7 @@ import { setupClaudeCodeSettings } from "../../base-action/src/setup-claude-code
 import { installPlugins } from "../../base-action/src/install-plugins";
 import { preparePrompt } from "../../base-action/src/prepare-prompt";
 import { onCancel } from "../../base-action/src/cancel";
+import { findProgramsOnPathOnly } from "../../base-action/src/program-lookup";
 import { escapeConsoleOutput } from "../../base-action/src/log";
 import { runClaude } from "../../base-action/src/run-claude";
 import type { ClaudeRunResult } from "../../base-action/src/run-claude-sdk";
@@ -201,10 +202,7 @@ async function run() {
   // Bun has read this by now, and it's only for the action's own scripts
   delete process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH;
 
-  // Windows otherwise looks for programs in the current directory before PATH.
-  if (process.platform === "win32") {
-    process.env.NoDefaultCurrentDirectoryInExePath = "1";
-  }
+  findProgramsOnPathOnly();
 
   let githubToken: string | undefined;
   let commentId: number | undefined;
