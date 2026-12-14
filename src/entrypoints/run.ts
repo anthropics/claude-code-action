@@ -43,10 +43,12 @@ import {
 import {
   clearSessionState,
   disableGitPrograms,
+  hideOriginToken,
   mixHomeDenyRules,
   pinRestoredPaths,
   prepareGitForSession,
   snapshotSessionFiles,
+  tokenFileDenyRules,
 } from "../github/operations/session-guard";
 import { chooseConfigBranch } from "../github/operations/config-branch";
 import {
@@ -468,6 +470,7 @@ async function run() {
     // the end of the user's claude_args would swallow it.
     const disallowedTools = [
       ...mixHomeDenyRules(),
+      ...tokenFileDenyRules(workloadIdentity?.tokenFile),
       ...(isUntrustedCheckout
         ? [
             ...untrustedPrDisallowedTools,
@@ -483,9 +486,12 @@ async function run() {
       process.env.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR = "1";
     }
 
-    restoreSessionFiles = snapshotSessionFiles(() =>
-      prepareGitForSession({ hooks: hooksOff }),
-    );
+    const sessionToken = githubToken;
+    restoreSessionFiles = snapshotSessionFiles(() => {
+      // First, because git may not find a bare repository after the other.
+      hideOriginToken(sessionToken);
+      prepareGitForSession({ hooks: hooksOff });
+    });
 
     let claudeResult: ClaudeRunResult;
     hadSession = true;

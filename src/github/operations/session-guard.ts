@@ -192,6 +192,30 @@ export function mixHomeDenyRules(): string[] {
   return [...new Set(["~/.mix", ...moved])].map((path) => `Edit(${path}/**)`);
 }
 
+/**
+ * Rules that keep Claude's file tools out of the files in the runner's temp directory
+ * that hold tokens: the identity token with what it was exchanged for, and the
+ * credentials that actions/checkout (since v6) has git read from there.
+ */
+export function tokenFileDenyRules(
+  identityTokenFile: string | undefined,
+): string[] {
+  const temp = process.env.RUNNER_TEMP;
+  const paths = [
+    ...(identityTokenFile ? [[dirname(identityTokenFile), "**"]] : []),
+    ...(temp ? [[temp, "git-credentials-*.config"]] : []),
+  ];
+  return paths.flatMap(([directory, files]) => {
+    const names = new Set([resolve(directory!)]);
+    try {
+      names.add(realpathSync(directory!));
+    } catch {
+      // It doesn't exist
+    }
+    return [...names].map((name) => `Read(${toRulePath(name)}/${files})`);
+  });
+}
+
 function readSnapshot(file: TrackedFile): FileSnapshot {
   let wasSymlink: boolean;
   try {
@@ -499,5 +523,43 @@ export function prepareGitForSession({ hooks }: { hooks: boolean }): void {
     core.warning(
       `Could not record git settings for the wrappers (${codeOf(error)})`,
     );
+  }
+}
+
+/**
+ * Takes the action's token out of origin's URL for the session, where Claude's file
+ * tools could read it. Git gets it from the environment instead, and
+ * snapshotSessionFiles puts the URL back for later steps.
+ */
+export function hideOriginToken(githubToken: string): void {
+  let url: URL;
+  try {
+    url = new URL(gitOutput("config", "--local", "remote.origin.url") ?? "");
+  } catch {
+    return;
+  }
+  if (url.password !== githubToken) return;
+  url.password = "";
+
+  // Not GH_TOKEN, which the settings input can change for the session.
+  process.env.CLAUDE_ACTION_GIT_TOKEN = githubToken;
+  // Only for URLs with this username, so that other repositories on the server keep
+  // the credentials they have. The empty value turns off the helpers set elsewhere for
+  // this one: they could answer first with an outdated token, or ask someone.
+  const key = `credential.${url.origin.replace("//", `//${url.username}@`)}.helper`;
+  const helper =
+    '!f() { t="${CLAUDE_ACTION_GIT_TOKEN:-$GH_TOKEN}"; [ "$1" != get ] || [ -z "$t" ] || echo "password=$t"; }; f';
+  const addHelper = (scope: string) =>
+    gitOutput("config", scope, "--replace-all", key, "") !== null &&
+    gitOutput("config", scope, "--add", key, helper) !== null;
+  const isHidden =
+    addHelper("--local") &&
+    gitOutput("config", "--local", "remote.origin.url", url.href) !== null;
+  if (!isHidden) {
+    core.warning("Could not take the GitHub token out of git's config");
+  }
+  // Submodules whose URL is relative to origin's need it too.
+  if (!addHelper("--global")) {
+    core.warning("Could not give git the GitHub token for submodules");
   }
 }
