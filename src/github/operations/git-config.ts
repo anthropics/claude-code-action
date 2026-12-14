@@ -9,10 +9,58 @@ import { $ } from "bun";
 import { mkdir, writeFile, rm } from "fs/promises";
 import { join } from "path";
 import { homedir } from "os";
+import * as core from "@actions/core";
 import type { GitHubContext } from "../context";
 import { GITHUB_SERVER_URL } from "../api/config";
 
 const SSH_SIGNING_KEY_PATH = join(homedir(), ".ssh", "claude_signing_key");
+
+// Action state key under which replaceCheckoutCredentials saves the origin
+// URL actions/checkout set up, so the post step can restore it verbatim.
+const ORIGINAL_ORIGIN_URL_STATE_KEY = "original-origin-url";
+
+async function getCurrentOriginUrl(): Promise<string> {
+  try {
+    const url = await $`git config --local --get remote.origin.url`.text();
+    return url.trim();
+  } catch {
+    // No origin remote (or no URL on it) in this working tree.
+    return "";
+  }
+}
+
+/**
+ * Restore the origin URL that actions/checkout set up before this action
+ * rewrote it to carry its token. Runs in a post step
+ * (src/entrypoints/cleanup-git-origin.ts).
+ *
+ * The next job on a persistent self-hosted runner reuses the workspace
+ * only when remote.origin.url is exactly the URL actions/checkout would
+ * set itself — no credentials, no .git suffix. Leaving the rewritten URL
+ * behind therefore makes that checkout delete the whole workspace and
+ * clone from scratch. The saved value is restored verbatim, never parsed
+ * or rebuilt, so SSH remotes and GHES hosts round-trip exactly.
+ */
+export async function restoreOriginalOriginUrl(): Promise<void> {
+  const originalOriginUrl = core.getState(ORIGINAL_ORIGIN_URL_STATE_KEY);
+  if (!originalOriginUrl) {
+    console.log("No original origin URL was saved; nothing to restore");
+    return;
+  }
+
+  const currentOriginUrl = await getCurrentOriginUrl();
+  if (currentOriginUrl === originalOriginUrl) {
+    console.log("✓ Origin URL is already the one actions/checkout set up");
+    return;
+  }
+
+  if (currentOriginUrl) {
+    await $`git remote set-url origin ${originalOriginUrl}`;
+  } else {
+    await $`git remote add origin ${originalOriginUrl}`;
+  }
+  console.log("✓ Restored the original origin URL");
+}
 
 type GitUser = {
   login: string;
@@ -72,6 +120,26 @@ export async function replaceCheckoutCredentials(
   context: GitHubContext,
 ) {
   const serverUrl = new URL(GITHUB_SERVER_URL);
+  const tokenUrl = `https://x-access-token:${githubToken}@${serverUrl.host}/${context.repository.owner}/${context.repository.repo}.git`;
+  const helperUrl = `https://x-access-token@${serverUrl.host}/${context.repository.owner}/${context.repository.repo}.git`;
+
+  // Save the origin URL actions/checkout set up, before the rewrite below
+  // replaces it, so the post step can put it back verbatim
+  // (restoreOriginalOriginUrl). Without this, the rewritten URL persists
+  // into the next job, whose actions/checkout deletes the workspace of a
+  // persistent self-hosted runner instead of reusing it.
+  //
+  // Only the first call in a job saves: state saved with saveState is not
+  // visible to this process, so a repeat call — which would now read back
+  // one of the rewritten URLs above — must not overwrite the original.
+  const currentOriginUrl = await getCurrentOriginUrl();
+  if (
+    !core.getState(ORIGINAL_ORIGIN_URL_STATE_KEY) &&
+    currentOriginUrl !== tokenUrl &&
+    currentOriginUrl !== helperUrl
+  ) {
+    core.saveState(ORIGINAL_ORIGIN_URL_STATE_KEY, currentOriginUrl);
+  }
 
   // Remove the authorization header that actions/checkout sets
   console.log("Removing existing git authentication headers...");
@@ -127,8 +195,7 @@ export async function replaceCheckoutCredentials(
       { mode: 0o700 },
     );
     // The username holds no secret. It keeps the URL out of rewrite rules on the
-    // server's prefix, as the token URL below is, and they would bypass the helper.
-    const helperUrl = `https://x-access-token@${serverUrl.host}/${context.repository.owner}/${context.repository.repo}.git`;
+    // server's prefix, as the token URL above is, and they would bypass the helper.
     await $`git remote set-url origin ${helperUrl}`;
     // git runs the helper through sh, which would strip Windows backslashes and split
     // a path with a space.
@@ -146,8 +213,7 @@ export async function replaceCheckoutCredentials(
   } else {
     // Update the remote URL to include the token for authentication
     console.log("Updating remote URL with authentication...");
-    const remoteUrl = `https://x-access-token:${githubToken}@${serverUrl.host}/${context.repository.owner}/${context.repository.repo}.git`;
-    await $`git remote set-url origin ${remoteUrl}`;
+    await $`git remote set-url origin ${tokenUrl}`;
     console.log("✓ Updated remote URL with authentication token");
   }
 }

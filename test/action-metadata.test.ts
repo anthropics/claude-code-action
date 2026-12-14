@@ -103,7 +103,7 @@ describe("action metadata", () => {
       .split("\n")
       .filter((line) => line.includes("${GITHUB_ACTION_PATH}/src/"));
 
-    expect(commands).toHaveLength(2);
+    expect(commands).toHaveLength(3);
     for (const command of commands) {
       expect(command).toContain(
         ' --no-env-file --config="${GITHUB_ACTION_PATH}/bunfig.toml"' +
@@ -117,7 +117,7 @@ describe("action metadata", () => {
     test("should turn off Bun's transpiler cache for the action's scripts", () => {
       const steps = stepsRunningScripts(path);
 
-      expect(steps).toHaveLength(path === "action.yml" ? 2 : 1);
+      expect(steps).toHaveLength(path === "action.yml" ? 3 : 1);
       for (const step of steps) {
         expect(step).toMatch(
           /^      env:\n(?: {8}.*\n|\n)*? {8}BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0"$/m,
