@@ -37,6 +37,8 @@ describe("sanitizeTypedText", () => {
       ['<i class="b"alt=hidden>a</i>', /<i.*?>/, '<i class="b">a</i>'],
       ['<b ti&#116;le="hidden">a</b>', /<b.*?>/, "<b>a</b>"],
       ["![hidden [b [c]]](a.png)", /!\[.*\)/, "![](a.png)"],
+      ["![^hidden words](a.png)", /!\[.*\)/, "![](a.png)"],
+      ['[a](<u\\>v> "hidden")', /\(.*\)/, "[a](<u\\>v>)"],
       ["![`[` hidden](a.png)", /!\[.*\)/, "![](a.png)"],
       ['[a](https://e.com "hidden")', /\(.*\)/, "[a](https://e.com)"],
       [
@@ -118,7 +120,33 @@ describe("sanitizeTypedText", () => {
     expect(calls).toBe(0);
     // Without a rendering, all of what may be hidden goes.
     expect(await sanitizeTypedText("`<!-- a -->` b", render)).toBe("`` b");
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
+  });
+
+  it("doesn't rely on the page if the marks change it", async () => {
+    // A mark in a label breaks the reference, so the alt text would show.
+    const text = "![hidden][r&#101;f]\n\n[r&#101;f]: https://e.com/a.png";
+    const render = async (markdown: string) =>
+      markdown === text ? "<p></p>" : `<p>${markdown}</p>`;
+    expect(await sanitizeTypedText(text, render)).not.toContain("hidden");
+  });
+
+  it("handles invisible characters inside a comment's marks", async () => {
+    for (const text of [
+      "a <!-- b --\u200B> hidden -->",
+      "a <!--\u200B> hidden -->",
+    ]) {
+      expect(await sanitizeTypedText(text, page([/<!--.*-->/]))).toBe("a ");
+    }
+  });
+
+  it("removes hidden pieces that overlap", async () => {
+    expect(
+      await sanitizeTypedText(
+        'a\n\n[x]: https://e.com\n"see <!-- " hidden -->',
+        page([/\[x\].*\n/, /<!--.*-->/]),
+      ),
+    ).not.toContain("hidden");
   });
 
   it("stays fast on long text", async () => {

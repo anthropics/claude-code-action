@@ -3,6 +3,10 @@
 // GitHub displays one depends on everything around it. So a mark is put inside
 // each piece that may be hidden, GitHub renders the text, and the pieces whose
 // marks the page doesn't show are taken out.
+//
+// This must never leave in what sanitizeContent takes out, unless the page
+// shows it. So everything that sanitizeContent looks for is marked, and if
+// the marks change anything else on the page, sanitizeContent is used instead.
 
 import { randomBytes } from "crypto";
 import { pageText } from "./html-to-text";
@@ -44,7 +48,13 @@ const LINK_DEFINITION = new RegExp(
 );
 const FOOTNOTE = new RegExp(`^${MARKERS}(?=\\[\\^[^\\]\\s]+\\]:)`, "gm");
 // The first word of a line, after any marks that open a block or emphasis.
-const FIRST_WORD = new RegExp(`^${MARKERS}[*_["'(#@\`]*\\p{L}+`, "u");
+const FIRST_WORD = new RegExp(
+  `^${MARKERS}(?:\\[[ xX]\\] +)?[*_"'(#@\`]*(?:<!-- *)?\\p{L}+`,
+  "u",
+);
+
+// Taking a piece out can bring the parts of another one together.
+const MAX_PASSES = 3;
 
 /**
  * @param text - Markdown as its author typed it
@@ -55,15 +65,40 @@ export async function sanitizeTypedText(
   text: string,
   render: Render,
 ): Promise<string> {
-  text = stripInvisibleCharacters(text.replace(/\r\n?/g, "\n"));
-  const { pieces, lineProbes } = findPieces(text);
-  if (pieces.length === 0) return redactGitHubTokens(text);
-  // Entities are only displayed as typed in code.
-  const mayHaveCode = /`|~~~|^(?: {4}|\t)/m.test(text);
-  if (!mayHaveCode && pieces.every((piece) => piece.isEntity)) {
-    return redactGitHubTokens(normalizeHtmlEntities(text));
-  }
+  const typed = text.replace(/\r\n?/g, "\n");
+  text = typed;
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
+    const { pieces, lineProbes } = findPieces(text);
+    // Entities are only displayed as typed in code.
+    const mayHaveCode = /`|~~~|^(?: {4}|\t)/m.test(text);
+    if (pieces.every((piece) => piece.isEntity) && !mayHaveCode) {
+      text = normalizeHtmlEntities(text);
+      pieces.length = 0;
+    }
+    if (pieces.length === 0) {
+      return redactGitHubTokens(stripInvisibleCharacters(text));
+    }
+    // GitHub reads these characters as part of the text, so taking them out
+    // can make a piece that wasn't there.
+    if (stripInvisibleCharacters(text) !== text) break;
 
+    const isShown = await renderMarks(text, pieces, lineProbes, render);
+    if (!isShown) break;
+    const result = takeOut(text, pieces, isShown);
+    if (result === text) return redactGitHubTokens(text);
+    text = result;
+  }
+  return sanitizeContent(typed);
+}
+
+// Finds out which marks the page shows. Returns undefined if GitHub can't
+// render the text, or if the marks change anything else on the page.
+async function renderMarks(
+  text: string,
+  pieces: Piece[],
+  lineProbes: number[],
+  render: Render,
+): Promise<IsShown | undefined> {
   // The author can't know the mark, so no text can pass for one.
   const name = `x${randomBytes(8).toString("hex")}x`;
   const probes = new Set([
@@ -76,29 +111,39 @@ export async function sanitizeTypedText(
     marked += `${text.slice(position, probe)}${name}${probe}x`;
     position = probe;
   }
-  const html = await render(marked + text.slice(position));
-  if (html === undefined) return sanitizeContent(text);
+  marked += text.slice(position);
 
-  const page = pageText(html);
+  const [html, markedHtml] = await Promise.all([render(text), render(marked)]);
+  if (html === undefined || markedHtml === undefined) return undefined;
+  const page = pageText(markedHtml);
+  const mark = new RegExp(`${name}(\\d+)x`, "g");
+  if (page.replace(mark, "") !== pageText(html)) return undefined;
+
   const shown = new Map<number, number>();
-  for (const mark of page.matchAll(new RegExp(`${name}(\\d+)x`, "g"))) {
-    shown.set(Number(mark[1]), mark.index + mark[0].length);
+  for (const match of page.matchAll(mark)) {
+    shown.set(Number(match[1]), match.index + match[0].length);
   }
-  const isShown = (probe: number) => {
+  return (probe) => {
     const after = shown.get(probe);
     if (after === undefined) return false;
     // GitHub displays an entity as its character, except in code.
     return !text.startsWith("&#", probe) || page.startsWith("&#", after);
   };
+}
 
+function takeOut(text: string, pieces: Piece[], isShown: IsShown): string {
   let result = "";
-  position = 0;
+  let position = 0;
   for (const piece of pieces) {
-    if (piece.start < position || isShown(piece.probe)) continue;
-    result += text.slice(position, piece.start) + piece.replacement;
-    position = typeof piece.end === "number" ? piece.end : piece.end(isShown);
+    if (isShown(piece.probe)) continue;
+    const end = typeof piece.end === "number" ? piece.end : piece.end(isShown);
+    if (piece.start >= position) {
+      result += text.slice(position, piece.start) + piece.replacement;
+    }
+    // Pieces can overlap.
+    position = Math.max(position, end);
   }
-  return redactGitHubTokens(result + text.slice(position));
+  return result + text.slice(position);
 }
 
 function findPieces(text: string): { pieces: Piece[]; lineProbes: number[] } {
@@ -137,8 +182,6 @@ function findPieces(text: string): { pieces: Piece[]; lineProbes: number[] } {
     start = text.indexOf("<!--", start + 4)
   ) {
     const open = start + "<!--".length;
-    const empty = /^-?>/.exec(text.slice(open, open + 2));
-    if (empty) continue;
     if (open <= lastClose) {
       add(open, start, text.indexOf("-->", open) + "-->".length);
     } else {
@@ -155,11 +198,31 @@ function findPieces(text: string): { pieces: Piece[]; lineProbes: number[] } {
   }
 
   const brackets = matchingBrackets(text);
-  for (const match of text.matchAll(/!\[(?![\]^])/g)) {
+  for (const match of text.matchAll(/!\[(?!\]|\^[^\]\s]+\](?![([]))/g)) {
     const start = match.index + match[0].length;
     // A bracket in code can leave the others without a match.
     const end = brackets.get(start - 1) ?? text.indexOf("](", start);
     if (end >= 0) add(start, start, end);
+  }
+  // What sanitizeContent takes for alt text or a title, wherever GitHub does.
+  let close = -1;
+  for (const { index } of text.matchAll(/!\[(?!\])/g)) {
+    const start = index + 2;
+    if (close < start) close = text.indexOf("]", start);
+    if (close < 0) break;
+    if (/[([]/.test(text[close + 1] ?? "")) add(start, start, close);
+  }
+  let checked = 0;
+  for (const { index } of text.matchAll(/\]\(/g)) {
+    const url = Math.max(index + 2, checked);
+    const paren = text.indexOf(")", index + 2);
+    checked = Math.max(checked, paren < 0 ? text.length : paren);
+    for (const match of text.slice(url, checked).matchAll(/\s+(["'])/g)) {
+      const start = url + match.index;
+      const open = start + match[0].length;
+      const end = text.indexOf(match[1]!, open);
+      if (end > open) add(open, start, end + 1);
+    }
   }
 
   for (const match of text.matchAll(/\]\(\s*/g)) {
@@ -223,7 +286,7 @@ function findPieces(text: string): { pieces: Piece[]; lineProbes: number[] } {
     add(probe, start, (isShown) => {
       // A paragraph that isn't indented ends it. A comment is looked at by
       // itself, since it can go on after the footnote.
-      const block = /\n[ \t]*\n(?! {4}|\t|[ \t]*\n)|\n(?=.*<!--)/g;
+      const block = /\n[ \t]*\n(?! {4}|\t|[ \t]*\n)|\n(?= {0,3}<!--)/g;
       block.lastIndex = probe;
       const blockEnd = block.exec(text)?.index ?? text.length;
       return Math.min(blockEnd, nextShownLine(start, isShown));
