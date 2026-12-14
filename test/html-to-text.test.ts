@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { githubHtmlToText } from "../src/github/utils/html-to-text";
+import { stripInvisibleCharacters } from "../src/github/utils/sanitizer";
 
 // Hand-written HTML modelled on what GitHub renders for issues and comments.
 describe("githubHtmlToText", () => {
@@ -9,6 +10,57 @@ describe("githubHtmlToText", () => {
         '<p>See <a href="https://example.com">the docs</a> and <code>Array&lt;string&gt;</code>, <strong>now</strong>.</p>',
       ),
     ).toBe("See [the docs](https://example.com) and `Array<string>`, **now**.");
+  });
+
+  it("quotes inline code that contains backticks", () => {
+    expect(githubHtmlToText("<p><code>`</code> is the delimiter.</p>")).toBe(
+      "`` ` `` is the delimiter.",
+    );
+    expect(githubHtmlToText("<p><code>``</code> opens.</p>")).toBe(
+      "``` `` ``` opens.",
+    );
+    expect(githubHtmlToText("<p><code>a`b</code> here.</p>")).toBe(
+      "``a`b`` here.",
+    );
+    expect(githubHtmlToText("<p><code>`a</code>, <code>b`</code>.</p>")).toBe(
+      "`` `a ``, `` b` ``.",
+    );
+  });
+
+  it("does not let a lone backtick open a code block", () => {
+    expect(githubHtmlToText("<p>one</p><p><code>`</code></p><p>two</p>")).toBe(
+      "one\n\n`` ` ``\n\ntwo",
+    );
+  });
+
+  it("keeps a code span on one line, so it can't open a code block", () => {
+    expect(
+      githubHtmlToText(
+        "<p><code>a<br>b``</code></p><p>trailing   </p><p></p><p></p><p>end</p>",
+      ),
+    ).toBe("``` a b`` ```\n\ntrailing\n\nend");
+  });
+
+  it("keeps the spaces at the edges of a code span", () => {
+    expect(githubHtmlToText("<p>x <code> y </code> z</p>")).toBe("x `  y  ` z");
+  });
+
+  it("keeps a code span that shows only a space", () => {
+    expect(githubHtmlToText("<p>split on <code> </code> here</p>")).toBe(
+      "split on ` ` here",
+    );
+  });
+
+  it("writes code inside code as one span", () => {
+    const nested = `<p>${"<code>".repeat(50)}x${"</code>".repeat(50)}</p>`;
+    expect(githubHtmlToText(nested)).toBe("`x`");
+  });
+
+  it("counts backticks as they read once invisible characters are gone", () => {
+    // The prompt has those characters taken out after this, which would
+    // otherwise join the runs they keep apart and leave a bare fence behind.
+    const text = githubHtmlToText("<p><code>​`​</code></p>");
+    expect(stripInvisibleCharacters(text)).toBe("`` ` ``");
   });
 
   it("turns a highlighted code block back into a fence", () => {
