@@ -48,12 +48,26 @@ const LINK_DEFINITION = new RegExp(
   "gm",
 );
 const FOOTNOTE = new RegExp(`^${MARKERS}(?=\\[\\^[^\\]\\s]+\\]:)`, "gm");
-// The first word of a line, after any marks that open a block or emphasis, and
-// after a mention. A URL or the like is no such word, because GitHub shortens it.
-const FIRST_WORD = new RegExp(
-  `^${MARKERS}(?:\\[[ xX]\\] +)?(?:@\\S+ +)?[*_"'(#\`]*(?:<!-- *)?\\p{L}+(?=[\\s,;!?*_"')\`]|$)`,
-  "u",
-);
+// A plain word. GitHub shortens or links URLs, commit hashes and the like, so a
+// mark in one of those could change the page.
+const PLAIN_WORD =
+  /(?<![^\s*_~"'(`>])\p{L}+(?=$|\s|[:.](?:\s|$)|[^\p{L}\p{N}\s/@#:.&=<([\]-])/u;
+const LINE_START = new RegExp(`^${MARKERS}(?:\\[[ xX]\\] +)?`);
+
+// Where a mark in the line can tell if the page shows the line.
+function lineProbe(line: string): number | undefined {
+  // A fence's language and a definition aren't displayed.
+  if (/^[^`]*```/.test(line) || /^[^\p{L}]*\[[^\]]+\]:/u.test(line)) {
+    return undefined;
+  }
+  const start = LINE_START.exec(line)![0].length;
+  // Nor is what is in a tag or a link's URL. Keep the positions as they are.
+  const visible = line
+    .replace(/<[^>]*(?:>|$)|\]\([^)]*\)?/g, (part) => " ".repeat(part.length))
+    .slice(start);
+  const word = PLAIN_WORD.exec(visible);
+  return word ? start + word.index + word[0].length : undefined;
+}
 
 // Taking a piece out can bring the parts of another one together.
 const MAX_PASSES = 4;
@@ -93,14 +107,18 @@ export async function sanitizeTypedText(
       continue;
     }
     // What decoding completes wasn't there for GitHub to show.
-    const decoded = takeOut(text, entities, marks);
+    const decoded = stripInvisibleCharacters(takeOut(text, entities, marks));
     const left = findPieces(decoded).pieces.filter((piece) => !piece.isEntity);
     if (left.length !== others.length) break;
-    return redactGitHubTokens(stripInvisibleCharacters(decoded));
+    return redactGitHubTokens(decoded);
   }
   // The page can't tell what is hidden, so take out all that may be.
-  const takeOutAll = (from: string) =>
-    takeOut(from, findPieces(from).pieces, () => false);
+  // Entities have to stay for sanitizeContent, which decodes them at its end.
+  const takeOutAll = (from: string) => {
+    const { pieces } = findPieces(from);
+    const others = pieces.filter((piece) => !piece.isEntity);
+    return takeOut(from, others, () => false);
+  };
   return takeOutAll(sanitizeContent(takeOutAll(typed)));
 }
 
@@ -192,11 +210,10 @@ function findPieces(text: string): { pieces: Piece[]; lineProbes: number[] } {
     if (lines) return lines;
     let start = 0;
     lines = text.split("\n").map((line) => {
-      const word = /^[^`]*```/.test(line) ? null : FIRST_WORD.exec(line);
-      const isDefinition = /^[^\p{L}]*\[[^\]]+\]:/u.test(line);
+      const probe = lineProbe(line);
       const entry = {
         start,
-        probe: word && !isDefinition ? start + word[0].length : undefined,
+        probe: probe === undefined ? undefined : start + probe,
       };
       start += line.length + 1;
       return entry;

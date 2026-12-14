@@ -88,6 +88,24 @@ describe("sanitizeTypedText", () => {
     expect(await sanitizeTypedText(text, page([/<!--[^]*/]))).toBe("> ");
   });
 
+  it("finds the next line shown, however it starts", async () => {
+    for (const line of [
+      "Note: fix it",
+      "README.md needs an update",
+      "foo() fails",
+      "[this](https://e.com/x) is wrong",
+      "https://e.com/x is wrong",
+      "\u8BF7\u4FEE\u590D\u3002",
+    ]) {
+      expect(
+        await sanitizeTypedText(
+          `> <!-- hidden\n\n${line}`,
+          page([/<!--[^]*\n\n/]),
+        ),
+      ).toBe(`> ${line}`);
+    }
+  });
+
   it("removes a footnote that nothing refers to, and not what follows it", async () => {
     expect(
       await sanitizeTypedText(
@@ -170,6 +188,8 @@ describe("sanitizeTypedText", () => {
       "a <!-- b --\u200B> hidden -->",
       "a <!--\u200B> hidden -->",
       'a <b\ftitle="hidden">',
+      'a <b tit\u200Ble="b&#34; hidden words">',
+      "a <b&#32;al\u200Bt='hidden'>",
       'a <!-- b --><p al\u200Bt="hidden words">',
     ]) {
       expect(await sanitizeTypedText(text, page([/<!--.*-->/]))).not.toContain(
