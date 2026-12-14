@@ -80,9 +80,10 @@ export function formatTypedBody(
 ): string {
   for (const [originalUrl, localPath] of imageUrlMap) {
     // The image's title can follow its URL, but is no longer in the text.
-    const url = /^https?:\/\/[^\s"'<>]+\/user-attachments\/[^\s"'<>]+/.exec(
-      originalUrl,
-    );
+    const url =
+      /^https?:\/\/[^\s"'<>/]+\/user-attachments\/assets\/[\w-]+(?=\s|$)/.exec(
+        originalUrl,
+      );
     text = text.replaceAll(url ? url[0] : originalUrl, localPath);
   }
   return text;

@@ -1120,10 +1120,16 @@ describe("formatTypedBody", () => {
       [`${url} "Screenshot"`, "/tmp/a.png"],
       [`not ${url}`, "/tmp/b.png"],
       [`https://github.com ${url}`, "/tmp/c.png"],
+      [`https://github.com/user-attachments/files/1/a ${url}`, "/tmp/d.png"],
     ]);
     expect(
-      formatTypedBody(`do not delete https://github.com/o/r ![](${url})`, map),
-    ).toBe("do not delete https://github.com/o/r ![](/tmp/a.png)");
+      formatTypedBody(
+        `do not delete https://github.com/user-attachments/files/1/a ![](${url})`,
+        map,
+      ),
+    ).toBe(
+      "do not delete https://github.com/user-attachments/files/1/a ![](/tmp/a.png)",
+    );
   });
 });
 

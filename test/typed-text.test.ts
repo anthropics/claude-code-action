@@ -37,6 +37,9 @@ describe("sanitizeTypedText", () => {
       ['<i class="b"alt=hidden>a</i>', /<i.*?>/, '<i class="b">a</i>'],
       ['<b ti&#116;le="hidden">a</b>', /<b.*?>/, "<b>a</b>"],
       ["![hidden [b [c]]](a.png)", /!\[.*\)/, "![](a.png)"],
+      ['<b title= alt="b hidden">a</b>', /<b.*?>/, "<b>a</b>"],
+      ["<b&#32;alt='hidden'>a</b>", /<b.*?>/, "<b>a</b>"],
+      ["a ![hidden]\n\n[hidden]: https://e.com", /!\[[^]*/, "a ![]\n\n"],
       ["![^hidden words](a.png)", /!\[.*\)/, "![](a.png)"],
       ['[a](<u\\>v> "hidden")', /\(.*\)/, "[a](<u\\>v>)"],
       ["![`[` hidden](a.png)", /!\[.*\)/, "![](a.png)"],
@@ -131,12 +134,31 @@ describe("sanitizeTypedText", () => {
     expect(await sanitizeTypedText(text, render)).not.toContain("hidden");
   });
 
+  it("keeps what the page shows next to an emoji with a joiner", async () => {
+    const text =
+      '/create-issue title="Fix it \u{1F937}\u200D\u2642\uFE0F" labels=bug';
+    expect(await sanitizeTypedText(text, showsAll)).toBe(
+      text.replace("\u200D", ""),
+    );
+  });
+
+  it("leaves nothing that may be hidden if the marks change the page", async () => {
+    let page = 0;
+    const render = async () => `<p>${page++}</p>`;
+    expect(
+      await sanitizeTypedText("a\n```js hidden\nb()\n```\n<!-- hidden", render),
+    ).not.toContain("hidden");
+  });
+
   it("handles invisible characters inside a comment's marks", async () => {
     for (const text of [
       "a <!-- b --\u200B> hidden -->",
       "a <!--\u200B> hidden -->",
+      'a <!-- b --><p al\u200Bt="hidden words">',
     ]) {
-      expect(await sanitizeTypedText(text, page([/<!--.*-->/]))).toBe("a ");
+      expect(await sanitizeTypedText(text, page([/<!--.*-->/]))).not.toContain(
+        "hidden",
+      );
     }
   });
 

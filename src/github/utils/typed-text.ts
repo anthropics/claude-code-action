@@ -33,8 +33,9 @@ type Piece = {
 
 // Quote, list and indentation marks that a line can start with.
 const MARKERS = "[ \\t>*+\\-\\d.)]*";
+// Its value is only looked at, because another attribute can start in there.
 const ATTRIBUTE = new RegExp(
-  `(?:\\s|(?<=["']))(?:alt|title|aria-label|data-[a-zA-Z0-9-]+|placeholder|[\\w-]*&#\\w+;[\\w&#;-]*)\\s*=\\s*(?=("[^"]*"|'[^']*'|[^\\s>]+))["']?`,
+  `(?:\\s|(?<=["']))(?:alt|title|aria-label|data-[a-zA-Z0-9-]+|placeholder|[\\w-]*&#\\w+;[\\w&#;-]*)\\s*=(?=(\\s*)("[^"]*"|'[^']*'|[^\\s>]+))`,
   "gi",
 );
 const FENCE_WORDS = new RegExp(
@@ -54,12 +55,12 @@ const FIRST_WORD = new RegExp(
 );
 
 // Taking a piece out can bring the parts of another one together.
-const MAX_PASSES = 3;
+const MAX_PASSES = 4;
 
 /**
  * @param text - Markdown as its author typed it
  * @param render - Has GitHub render Markdown. It is only called if something
- * in the text may be hidden. If it fails, all of that is taken out.
+ * in the text may be hidden. If it fails, sanitizeContent is used.
  */
 export async function sanitizeTypedText(
   text: string,
@@ -69,36 +70,59 @@ export async function sanitizeTypedText(
   text = typed;
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     const { pieces, lineProbes } = findPieces(text);
-    // Entities are only displayed as typed in code.
-    const mayHaveCode = /`|~~~|^(?: {4}|\t)/m.test(text);
-    if (pieces.every((piece) => piece.isEntity) && !mayHaveCode) {
-      text = normalizeHtmlEntities(text);
-      pieces.length = 0;
-    }
+    if (!samePieces(text, pieces)) break;
     if (pieces.length === 0) {
       return redactGitHubTokens(stripInvisibleCharacters(text));
     }
-    // GitHub reads these characters as part of the text, so taking them out
-    // can make a piece that wasn't there.
-    if (stripInvisibleCharacters(text) !== text) break;
+    // Entities are only displayed as typed in code.
+    const mayHaveCode = /`|~~~|^(?: {4}|\t)/m.test(text);
+    if (!mayHaveCode && pieces.every((piece) => piece.isEntity)) {
+      text = normalizeHtmlEntities(text);
+      continue;
+    }
 
-    const isShown = await renderMarks(text, pieces, lineProbes, render);
-    if (!isShown) break;
-    const result = takeOut(text, pieces, isShown);
-    if (result === text) return redactGitHubTokens(text);
+    const marks = await renderMarks(text, pieces, lineProbes, render);
+    if (marks === "failed") return sanitizeContent(typed);
+    if (marks === "changed") break;
+    const result = takeOut(text, pieces, marks);
+    if (result === text) {
+      return redactGitHubTokens(stripInvisibleCharacters(text));
+    }
     text = result;
   }
-  return sanitizeContent(typed);
+  // The page can't tell what is hidden, so take out all that may be.
+  const sanitized = sanitizeContent(typed);
+  const { pieces } = findPieces(sanitized);
+  return takeOut(sanitized, pieces, () => false);
 }
 
-// Finds out which marks the page shows. Returns undefined if GitHub can't
-// render the text, or if the marks change anything else on the page.
+// GitHub reads invisible characters as part of the text. Whether taking them
+// out afterwards leaves the pieces as they were, and makes no others.
+function samePieces(text: string, pieces: Piece[]): boolean {
+  const stripped = stripInvisibleCharacters(text);
+  if (stripped === text) return true;
+  const contents = (from: string, some: Piece[]) =>
+    some.map(({ start, end }) =>
+      stripInvisibleCharacters(
+        from.slice(start, typeof end === "number" ? end : undefined),
+      ),
+    );
+  const before = contents(text, pieces);
+  const after = contents(stripped, findPieces(stripped).pieces);
+  return (
+    before.length === after.length &&
+    before.every((content, i) => content === after[i])
+  );
+}
+
+// Finds out which marks the page shows, unless GitHub can't render the text or
+// the marks change anything else on the page.
 async function renderMarks(
   text: string,
   pieces: Piece[],
   lineProbes: number[],
   render: Render,
-): Promise<IsShown | undefined> {
+): Promise<IsShown | "failed" | "changed"> {
   // The author can't know the mark, so no text can pass for one.
   const name = `x${randomBytes(8).toString("hex")}x`;
   const probes = new Set([
@@ -114,10 +138,13 @@ async function renderMarks(
   marked += text.slice(position);
 
   const [html, markedHtml] = await Promise.all([render(text), render(marked)]);
-  if (html === undefined || markedHtml === undefined) return undefined;
+  if (html === undefined || markedHtml === undefined) return "failed";
   const page = pageText(markedHtml);
   const mark = new RegExp(`${name}(\\d+)x`, "g");
-  if (page.replace(mark, "") !== pageText(html)) return undefined;
+  const withoutSpaces = (source: string) => source.replace(/\s+/g, "");
+  if (withoutSpaces(page.replace(mark, "")) !== withoutSpaces(pageText(html))) {
+    return "changed";
+  }
 
   const shown = new Map<number, number>();
   for (const match of page.matchAll(mark)) {
@@ -157,7 +184,7 @@ function findPieces(text: string): { pieces: Piece[]; lineProbes: number[] } {
     if (lines) return lines;
     let start = 0;
     lines = text.split("\n").map((line) => {
-      const word = FIRST_WORD.exec(line);
+      const word = /^[^`]*```/.test(line) ? null : FIRST_WORD.exec(line);
       const isDefinition = /^[^\p{L}]*\[[^\]]+\]:/u.test(line);
       const entry = {
         start,
@@ -191,10 +218,10 @@ function findPieces(text: string): { pieces: Piece[]; lineProbes: number[] } {
   }
 
   for (const match of text.matchAll(ATTRIBUTE)) {
-    const value = match.index + match[0].length;
-    const quoted = /["']$/.test(match[0]);
-    const end = value - (quoted ? 1 : 0) + match[1]!.length;
-    if (end - value > (quoted ? 1 : 0)) add(value, match.index, end);
+    const value = match.index + match[0].length + match[1]!.length;
+    const end = value + match[2]!.length;
+    const probe = value + (/^["']/.test(match[2]!) ? 1 : 0);
+    if (!/^(?:""|'')$/.test(match[2]!)) add(probe, match.index, end);
   }
 
   const brackets = matchingBrackets(text);
@@ -270,7 +297,11 @@ function findPieces(text: string): { pieces: Piece[]; lineProbes: number[] } {
       while (next < definitions.length && definitions[next]!.end <= match.index)
         next++;
       const inside = definitions[next];
-      if (!inside || match.index < inside.start) used.add(labelKey(match[1]!));
+      // An image's own text is taken out, so it can't be what names its URL.
+      const isAlt = text[match.index - 1] === "!";
+      if (!isAlt && (!inside || match.index < inside.start)) {
+        used.add(labelKey(match[1]!));
+      }
     }
     for (const { label, start, urlEnd, afterUrl, end } of definitions) {
       // The URL matters only if something uses the label.
