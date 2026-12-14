@@ -487,6 +487,68 @@ describe("git wrappers", () => {
       expect(remoteBranch(SESSION_BRANCH)).toBe(git("rev-parse", "HEAD"));
     });
 
+    describe("Git LFS uploads", () => {
+      const BEFORE = "[lfs]\n\turl = https://lfs.example.com\n";
+      const CHANGED = "[lfs]\n\turl = https://other.example.com\n";
+      const lfsConfig = () => join(repo, ".lfsconfig");
+      const add = () => {
+        git("add", "-A");
+        git("commit", "-qm", "lfs");
+      };
+
+      // Pushes with a hook in place of Git LFS's, and returns whether that would upload.
+      const uploads = (recorded: string) => {
+        const scripts = join(dir, "scripts");
+        mkdirSync(scripts);
+        for (const name of ["git-push.sh", "git-env.sh"]) {
+          copyFileSync(join(SCRIPTS, name), join(scripts, name));
+        }
+        writeFileSync(join(scripts, ".push-branch"), SESSION_BRANCH);
+        writeFileSync(join(scripts, ".lfs-config"), recorded);
+        writeFileSync(
+          join(scripts, ".git-repo"),
+          `${repo}/.git\n${repo}\n${dir}\n`,
+        );
+        const result = join(dir, "skip");
+        writeFileSync(
+          join(repo, ".git/hooks/pre-push"),
+          `#!/bin/sh\necho "$GIT_LFS_SKIP_PUSH" > '${result}'\n`,
+          { mode: 0o755 },
+        );
+        const { status } = spawnSync(
+          join(scripts, "git-push.sh"),
+          ["origin", "HEAD"],
+          { cwd: repo, env: env(), encoding: "utf8" },
+        );
+        expect(status).toBe(0);
+        expect(remoteBranch(SESSION_BRANCH)).toBe(git("rev-parse", "HEAD"));
+        return readFileSync(result, "utf8") === "\n";
+      };
+
+      test("go on when .lfsconfig is the one from before the session", () => {
+        writeFileSync(lfsConfig(), BEFORE);
+        add();
+        writeFileSync(lfsConfig(), BEFORE.replaceAll("\n", "\r\n"));
+        expect(uploads(BEFORE)).toBe(true);
+      });
+
+      test("go on when there is none", () => {
+        expect(uploads("")).toBe(true);
+      });
+
+      test("are skipped when the file on disk changed", () => {
+        writeFileSync(lfsConfig(), CHANGED);
+        expect(uploads("")).toBe(false);
+      });
+
+      test("are skipped when only the committed file changed", () => {
+        writeFileSync(lfsConfig(), CHANGED);
+        add();
+        rmSync(lfsConfig());
+        expect(uploads(BEFORE)).toBe(false);
+      });
+    });
+
     const remoteBranch = (branch: string) =>
       spawnSync(
         "git",

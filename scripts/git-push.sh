@@ -49,5 +49,22 @@ case "$2" in
     ;;
 esac
 
+# Git LFS's hook uploads to the server that .lfsconfig names. It reads the file on disk,
+# or the one in the index or HEAD if there is none. Skip the upload unless each of these
+# that exists is the one from before the session.
+if [[ -e "$script_dir/.lfs-config" ]]; then
+  before="$(tr -d '\r' <"$script_dir/.lfs-config")"
+  for now in \
+    "$(cat "${work_tree:-.}/.lfsconfig" 2>/dev/null | tr -d '\r')" \
+    "$(git "${git_args[@]}" cat-file blob :.lfsconfig 2>/dev/null | tr -d '\r')" \
+    "$(git "${git_args[@]}" cat-file blob HEAD:.lfsconfig 2>/dev/null | tr -d '\r')"; do
+    if [[ -n "$now" && "$now" != "$before" ]]; then
+      export GIT_LFS_SKIP_PUSH=1
+      echo "Note: .lfsconfig changed in this session, so Git LFS files are not uploaded" >&2
+      break
+    fi
+  done
+fi
+
 # The full refspec fixes the target, whatever HEAD points at, and can't be forced.
 exec git "${git_args[@]}" push origin "$SOURCE:refs/heads/$BRANCH"

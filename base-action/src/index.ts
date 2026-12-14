@@ -25,6 +25,10 @@ async function run() {
     ],
     () => isFinishing,
   );
+  // Windows otherwise looks for programs in the current directory before PATH.
+  if (process.platform === "win32") {
+    process.env.NoDefaultCurrentDirectoryInExePath = "1";
+  }
   try {
     // When workload identity federation is configured, fetch the GitHub OIDC
     // identity token and expose it to the CLI before validating auth env vars.

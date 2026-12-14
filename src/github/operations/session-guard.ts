@@ -3,6 +3,7 @@ import { execFileSync } from "child_process";
 import {
   closeSync,
   constants,
+  existsSync,
   fchmodSync,
   fchownSync,
   fstatSync,
@@ -47,6 +48,7 @@ const SESSION_STATE_FILES = [
   ".no-hooks",
   ".git-repo",
   ".restored-paths",
+  ".lfs-config",
 ];
 
 const NO_IMPLICIT_BARE_REPOSITORY: [string, string] = [
@@ -150,6 +152,12 @@ function filesLaterStepsTrust(): TrackedFile[] {
   });
 }
 
+function isSameOrInside(child: string, parent: string): boolean {
+  const path = relative(parent, child);
+  // On Windows, the path to another drive is absolute.
+  return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+}
+
 function holdsWorkspace(directory: string): boolean {
   let resolved = directory;
   try {
@@ -158,9 +166,7 @@ function holdsWorkspace(directory: string): boolean {
   } catch {
     // It doesn't exist yet
   }
-  const path = relative(resolved, process.cwd());
-  // On Windows, the path to another drive is absolute.
-  return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+  return isSameOrInside(process.cwd(), resolved);
 }
 
 /** The form that Claude Code's permission rules take for an absolute path. */
@@ -172,6 +178,17 @@ function toRulePath(directory: string): string {
           .replace(/^([a-z]):/i, (_, drive) => `/${drive.toLowerCase()}`)
       : directory;
   return `/${path.replace(/[\\*?[\]]/g, "\\$&")}`;
+}
+
+/** A directory's absolute path, and the one without links. */
+function namesOf(directory: string): string[] {
+  const names = new Set([resolve(directory)]);
+  try {
+    names.add(realpathSync(directory));
+  } catch {
+    // It doesn't exist
+  }
+  return [...names];
 }
 
 /**
@@ -205,15 +222,31 @@ export function tokenFileDenyRules(
     ...(identityTokenFile ? [[dirname(identityTokenFile), "**"]] : []),
     ...(temp ? [[temp, "git-credentials-*.config"]] : []),
   ];
-  return paths.flatMap(([directory, files]) => {
-    const names = new Set([resolve(directory!)]);
-    try {
-      names.add(realpathSync(directory!));
-    } catch {
-      // It doesn't exist
-    }
-    return [...names].map((name) => `Read(${toRulePath(name)}/${files})`);
-  });
+  return paths.flatMap(([directory, files]) =>
+    namesOf(directory!).map((name) => `Read(${toRulePath(name)}/${files})`),
+  );
+}
+
+/**
+ * Rules that keep Claude's file tools out of the action's own files. Later steps run
+ * some, and the wrappers read what the action recorded beside them. Where the workspace
+ * has the action, as with `uses: ./`, Claude may be asked to edit it, so only those
+ * records are covered.
+ */
+export function actionDenyRules(): string[] {
+  const { GITHUB_ACTION_PATH } = process.env;
+  if (!GITHUB_ACTION_PATH) return [];
+  const directories = namesOf(GITHUB_ACTION_PATH);
+  const isInWorkspace =
+    holdsWorkspace(GITHUB_ACTION_PATH) ||
+    directories.some((name) => isSameOrInside(name, process.cwd()));
+  return directories
+    .map(toRulePath)
+    .flatMap((path) =>
+      isInWorkspace
+        ? SESSION_STATE_FILES.map((name) => `Edit(${path}/scripts/${name})`)
+        : [`Edit(${path}/**)`],
+    );
 }
 
 function readSnapshot(file: TrackedFile): FileSnapshot {
@@ -518,6 +551,12 @@ export function prepareGitForSession({ hooks }: { hooks: boolean }): void {
     if (gitDir && workTree) {
       const home = process.env.HOME || homedir();
       writeSessionFile(".git-repo", `${gitDir}\n${workTree}\n${home}\n`);
+      // scripts/git-push.sh has Git LFS upload nothing if this changes.
+      const lfsConfig = join(workTree, ".lfsconfig");
+      writeSessionFile(
+        ".lfs-config",
+        existsSync(lfsConfig) ? readFileSync(lfsConfig, "utf8") : "",
+      );
     }
   } catch (error) {
     core.warning(
