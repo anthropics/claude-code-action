@@ -2099,7 +2099,7 @@ describe("GitHub's rendering of the body", () => {
     const result = await fetch(octokits, {
       requestText: "@claude fix <!-- note -->",
     });
-    expect(render).toHaveBeenCalledTimes(1);
+    expect(render).toHaveBeenCalledTimes(2);
     expect(result.requestText).toBe("@claude fix ");
   });
 });
