@@ -3,7 +3,7 @@ import { GITHUB_SERVER_URL } from "../api/config";
 import { encodeBranchNameForUrl } from "./comments/common";
 import * as core from "@actions/core";
 import { $ } from "bun";
-import { hasLfsConfigFromBefore } from "./lfs-config";
+import { isLfsConfigUnchanged } from "./lfs-config";
 
 /** Git's output can hold file names, so it's logged through console. */
 async function git(...args: string[]): Promise<void> {
@@ -23,7 +23,7 @@ async function pushLfsObjects(branch: string): Promise<void> {
     return; // Git LFS isn't installed here
   }
   if (!tracked.trim()) return;
-  if (!hasLfsConfigFromBefore()) {
+  if (!isLfsConfigUnchanged()) {
     const message =
       "The session changed .lfsconfig, or the action could not tell, so its uncommitted changes were not pushed";
     core.warning(message);

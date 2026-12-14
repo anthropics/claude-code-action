@@ -498,23 +498,23 @@ describe("git wrappers", () => {
       };
 
       // Pushes with a hook in place of Git LFS's, and returns whether that would upload.
-      const uploads = (...recorded: string[]) => {
+      const uploads = (recorded?: string) => {
         const scripts = join(dir, "scripts");
         mkdirSync(scripts);
         for (const name of ["git-push.sh", "git-env.sh"]) {
           copyFileSync(join(SCRIPTS, name), join(scripts, name));
         }
         writeFileSync(join(scripts, ".push-branch"), SESSION_BRANCH);
-        const digests = recorded.map(
-          (content) =>
-            spawnSync("git", ["hash-object", "--stdin"], {
-              cwd: repo,
-              env: env(),
-              encoding: "utf8",
-              input: content,
-            }).stdout,
-        );
-        writeFileSync(join(scripts, ".lfs-config"), digests.join(""));
+        const digest =
+          recorded === undefined
+            ? "none\n"
+            : spawnSync("git", ["hash-object", "--stdin"], {
+                cwd: repo,
+                env: env(),
+                encoding: "utf8",
+                input: recorded,
+              }).stdout;
+        writeFileSync(join(scripts, ".lfs-config"), digest);
         writeFileSync(
           join(scripts, ".git-repo"),
           `${repo}/.git\n${repo}\n${dir}\n`,
@@ -551,11 +551,11 @@ describe("git wrappers", () => {
         expect(uploads()).toBe(false);
       });
 
-      test("go on when the versions on disk and in git differed before", () => {
+      test("go on when an earlier step changed the file on disk", () => {
         writeFileSync(lfsConfig(), BEFORE);
         add();
         writeFileSync(lfsConfig(), CHANGED);
-        expect(uploads(BEFORE, CHANGED)).toBe(true);
+        expect(uploads(CHANGED)).toBe(true);
       });
 
       test("are skipped when the file is a link", () => {

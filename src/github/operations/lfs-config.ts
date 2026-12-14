@@ -2,18 +2,15 @@ import { execFileSync } from "child_process";
 import { lstatSync, readFileSync } from "fs";
 import { join } from "path";
 
-// Git LFS uploads to the server that .lfsconfig names. It reads the file on disk, or the
-// one in the index or HEAD if there is none.
-const REVISIONS = [":.lfsconfig", "HEAD:.lfsconfig"];
-
-// Each version's digest, as scripts/git-push.sh computes it. Only digests are kept,
-// because a link could lead to a file that Claude can't read.
-let before: Set<string> | undefined;
+// What Git LFS would read before the session. Only a digest is kept, because a link could
+// lead to a file that Claude can't read.
+let before: string | undefined;
 
 const git = (args: string[], input?: Uint8Array): Buffer =>
   execFileSync("git", args, {
     input,
     stdio: ["pipe", "pipe", "ignore"],
+    maxBuffer: Infinity,
     env: { ...process.env },
   });
 
@@ -26,38 +23,41 @@ const digestOf = (content: Buffer): string =>
     .toString()
     .trim();
 
-/** The digest of each version there is, with null for one that is not a regular file. */
-function currentDigests(): (string | null)[] {
-  const digests: (string | null)[] = [];
+function exists(object: string): boolean {
+  try {
+    git(["cat-file", "-e", object]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The digest of the .lfsconfig that Git LFS reads, which names the server it uploads to:
+ * the file on disk, or the one in the index or HEAD if there is none. "other" is one that
+ * is not a regular file. scripts/git-push.sh does the same.
+ */
+function currentDigest(): string {
   const root = git(["rev-parse", "--show-toplevel"]).toString().trim();
   const path = join(root, ".lfsconfig");
   const stats = lstatSync(path, { throwIfNoEntry: false });
-  if (stats) digests.push(stats.isFile() ? digestOf(readFileSync(path)) : null);
-  for (const revision of REVISIONS) {
-    let content: Buffer;
-    try {
-      content = git(["cat-file", "blob", revision]);
-    } catch {
-      continue; // It has none
-    }
-    digests.push(digestOf(content));
-  }
-  return digests;
+  if (stats) return stats.isFile() ? digestOf(readFileSync(path)) : "other";
+  const object = [":.lfsconfig", "HEAD:.lfsconfig"].find(exists);
+  return object ? digestOf(git(["cat-file", "blob", object])) : "none";
 }
 
-/** Remembers each version there is before the session, and returns their digests. */
-export function recordLfsConfig(): string[] {
+/** Remembers what Git LFS would read before the session, and returns its digest. */
+export function recordLfsConfig(): string {
   before = undefined;
-  before = new Set(currentDigests().filter((digest) => digest !== null));
-  return [...before];
+  before = currentDigest();
+  return before;
 }
 
-/** Whether every version there is now was there before the session. */
-export function hasLfsConfigFromBefore(): boolean {
+/** Whether Git LFS would read the same as before the session. */
+export function isLfsConfigUnchanged(): boolean {
   try {
-    return currentDigests().every(
-      (digest) => digest !== null && !!before?.has(digest),
-    );
+    const now = currentDigest();
+    return now !== "other" && now === before;
   } catch {
     return false;
   }

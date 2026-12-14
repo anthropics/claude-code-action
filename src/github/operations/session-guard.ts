@@ -552,7 +552,7 @@ export function prepareGitForSession({ hooks }: { hooks: boolean }): void {
       const home = process.env.HOME || homedir();
       writeSessionFile(".git-repo", `${gitDir}\n${workTree}\n${home}\n`);
       // scripts/git-push.sh has Git LFS upload nothing if this changes.
-      writeSessionFile(".lfs-config", `${recordLfsConfig().join("\n")}\n`);
+      writeSessionFile(".lfs-config", `${recordLfsConfig()}\n`);
     }
   } catch (error) {
     core.warning(

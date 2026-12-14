@@ -312,6 +312,10 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
   // input presence (collectActionInputsPresence) and contains serialized workflow inputs.
   delete env.ALL_INPUTS;
 
+  // The action sets this on Windows for the programs it starts itself. Claude Code
+  // decides about its own.
+  delete env.NoDefaultCurrentDirectoryInExePath;
+
   // Build system prompt option - default to claude_code preset
   let systemPrompt: SdkOptions["systemPrompt"];
   if (options.systemPrompt) {

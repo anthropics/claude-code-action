@@ -49,29 +49,30 @@ case "$2" in
     ;;
 esac
 
-# Git LFS's hook uploads to the server that .lfsconfig names. It reads the file on disk,
-# or the one in the index or HEAD if there is none. Skip the upload unless each version
-# there is was there before the session, when the action recorded their digests.
-if [[ -e "$script_dir/.lfs-config" ]]; then
-  before="$(<"$script_dir/.lfs-config")"
-  is_from_before() {
-    local digest
-    digest="$(tr -d '\r' | git "${git_args[@]}" hash-object --stdin)" || return 1
-    [[ $'\n'"$before"$'\n' == *$'\n'"$digest"$'\n'* ]]
-  }
-  lfs_config="${work_tree:-.}/.lfsconfig"
-  changed=false
-  if [[ -L "$lfs_config" || ( -e "$lfs_config" && ! -f "$lfs_config" ) ]]; then
-    changed=true
-  elif [[ -e "$lfs_config" ]]; then
-    is_from_before <"$lfs_config" || changed=true
+# Prints the digest of the .lfsconfig that Git LFS reads, as lfs-config.ts does.
+lfs_config_digest() {
+  local file="${work_tree:-.}/.lfsconfig" object
+  if [[ -L "$file" || ( -e "$file" && ! -f "$file" ) ]]; then
+    echo other
+  elif [[ -e "$file" ]]; then
+    tr -d '\r' <"$file" | git "${git_args[@]}" hash-object --stdin
+  else
+    for object in :.lfsconfig HEAD:.lfsconfig; do
+      if git "${git_args[@]}" cat-file -e "$object" 2>/dev/null; then
+        git "${git_args[@]}" cat-file blob "$object" | tr -d '\r' |
+          git "${git_args[@]}" hash-object --stdin
+        return
+      fi
+    done
+    echo none
   fi
-  for revision in :.lfsconfig HEAD:.lfsconfig; do
-    if git "${git_args[@]}" cat-file -e "$revision" 2>/dev/null; then
-      git "${git_args[@]}" cat-file blob "$revision" | is_from_before || changed=true
-    fi
-  done
-  if [[ "$changed" == true ]]; then
+}
+
+# Git LFS's hook uploads to the server that .lfsconfig names, so skip the upload unless
+# that is as the action recorded it before the session.
+if [[ -e "$script_dir/.lfs-config" ]]; then
+  now="$(lfs_config_digest)" || now=other
+  if [[ "$now" == other || "$now" != "$(<"$script_dir/.lfs-config")" ]]; then
     export GIT_LFS_SKIP_PUSH=1
     echo "Note: .lfsconfig changed in this session, so Git LFS files are not uploaded" >&2
   fi

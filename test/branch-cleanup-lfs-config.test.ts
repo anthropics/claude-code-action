@@ -159,6 +159,25 @@ test("uploads when an earlier step changed .lfsconfig", async () => {
   expect(await cleanUp({ before: TRUSTED, earlierStep })).toEqual(DONE);
 });
 
+test("stops when the session brings back the version an earlier step replaced", async () => {
+  const earlierStep = () => writeFileSync(".lfsconfig", TRUSTED);
+  const session = () => git("checkout", "--", ".lfsconfig");
+  expect(await cleanUp({ before: CHANGED, earlierStep, session })).toEqual(
+    STOPPED,
+  );
+});
+
+test("stops when the session commits a large file", async () => {
+  const session = () => {
+    writeFileSync(".lfsconfig", `${CHANGED}${"# padding\n".repeat(200_000)}`);
+    git("add", "-f", ".lfsconfig");
+    git("commit", "-qm", "session");
+    git("update-index", "--skip-worktree", ".lfsconfig");
+    rmSync(".lfsconfig");
+  };
+  expect(await cleanUp({ session })).toEqual(STOPPED);
+});
+
 test("uploads when an earlier step left .lfsconfig out", async () => {
   const earlierStep = () => {
     git("update-index", "--skip-worktree", ".lfsconfig");
@@ -171,6 +190,6 @@ test("records nothing of a file that .lfsconfig links to", async () => {
   const outside = join(dir, "outside");
   writeFileSync(outside, TRUSTED);
   symlinkSync(outside, ".lfsconfig");
-  expect(recordLfsConfig()).toEqual([]);
+  expect(recordLfsConfig()).toBe("other");
   expect(await cleanUp({})).toEqual(STOPPED);
 });
