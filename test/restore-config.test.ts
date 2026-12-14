@@ -178,6 +178,64 @@ describe("restoreConfigFromBase", () => {
     expect(git(["diff", "--cached", "--name-only"])).toBe("");
   });
 
+  test("uses the base branch's .agents directory", () => {
+    git(["checkout", "main"]);
+    writeRepoFile(".agents/skills/review/SKILL.md", "base skill\n");
+    writeRepoFile(".agents/hooks/start.sh", "echo base\n");
+    git(["add", ".agents"]);
+    git(["commit", "-m", "add agents dir"]);
+    git(["push", "origin", "main"]);
+    git(["checkout", "pr"]);
+    git(["merge", "--no-edit", "main"]);
+    writeRepoFile(".agents/skills/review/SKILL.md", "pr skill\n");
+    writeRepoFile(".agents/hooks/start.sh", "echo pr\n");
+    git(["commit", "-am", "pr edits agents dir"]);
+
+    const restored = restoreConfigFromBase("main");
+
+    expect(restored).toContain(".agents");
+    expect(readRepoFile(".agents/skills/review/SKILL.md")).toBe("base skill\n");
+    expect(readRepoFile(".agents/hooks/start.sh")).toBe("echo base\n");
+    expect(readRepoFile(".claude-pr/.agents/skills/review/SKILL.md")).toBe(
+      "pr skill\n",
+    );
+    expect(git(["diff", "--cached", "--name-only"])).toBe("");
+  });
+
+  test("removes a .agents directory that only the PR has", () => {
+    writeRepoFile(".agents/skills/review/SKILL.md", "pr skill\n");
+    git(["add", ".agents"]);
+    git(["commit", "-m", "pr adds agents dir"]);
+
+    restoreConfigFromBase("main");
+
+    expect(existsRepoFile(".agents")).toBe(false);
+    expect(readRepoFile(".claude-pr/.agents/skills/review/SKILL.md")).toBe(
+      "pr skill\n",
+    );
+  });
+
+  test("uses the base branch's skills through a .claude/skills link into .agents", () => {
+    git(["checkout", "main"]);
+    writeRepoFile(".agents/skills/review/SKILL.md", "base skill\n");
+    symlinkRepoFile(".claude/skills", "../.agents/skills");
+    git(["add", ".agents", ".claude/skills"]);
+    git(["commit", "-m", "link claude skills to agents dir"]);
+    git(["push", "origin", "main"]);
+    git(["checkout", "pr"]);
+    git(["merge", "--no-edit", "main"]);
+    writeRepoFile(".agents/skills/review/SKILL.md", "pr skill\n");
+    git(["commit", "-am", "pr edits shared skill"]);
+
+    restoreConfigFromBase("main");
+
+    expect(lstatRepoFile(".claude/skills").isSymbolicLink()).toBe(true);
+    expect(readRepoFile(".claude/skills/review/SKILL.md")).toBe("base skill\n");
+    expect(readRepoFile(".claude-pr/.claude/skills/review/SKILL.md")).toBe(
+      "pr skill\n",
+    );
+  });
+
   test("records dangling links as placeholders, including top-level ones", () => {
     setupSymlinkedMainBranch();
 
