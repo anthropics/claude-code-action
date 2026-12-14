@@ -183,6 +183,15 @@ runs:
           echo "Changing directory to CLAUDE_WORKING_DIR: $CLAUDE_WORKING_DIR"
           cd "$CLAUDE_WORKING_DIR"
         fi
+        # Passes these on through a pipe, so that they are not in the environment of a
+        # process that runs for the whole session. Not on Windows, where Bun can't take a
+        # pipe from Bash.
+        private_env=(ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+        if [ "$RUNNER_OS" != "Windows" ]; then
+          exec 3< <(for name in "${private_env[@]}"; do printf '%s=%s\0' "$name" "${!name}"; done)
+          unset "${private_env[@]}"
+          export ACTION_PRIVATE_ENV_FD=3
+        fi
         # Bash reads this script as it runs, so exec also keeps it from running what a
         # session adds. When the run is cancelled, the runner signals only this step's
         # own process, and Bun has to get that signal to stop the session.

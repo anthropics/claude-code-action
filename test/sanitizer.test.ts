@@ -412,6 +412,43 @@ describe("redactSecrets", () => {
     expect(redactSecrets(content)).toBe(content);
   });
 
+  it("should redact private keys", () => {
+    const line =
+      "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW";
+    const end = "-----END OPENSSH PRIVATE KEY-----";
+    for (const lines of [
+      `\n${line}\n${line}\nQyNTUx==\n${end}`,
+      `\\n${line}\\nQyNTUx==\\n${end}`,
+      `\n> ${line}\n> QyNTUx==\n> ${end}`,
+      `\n     2\t${line}\n     3\t${line}\n     4\t${end}`,
+      `\\r\\n${line}\\r\\n${end}`,
+      `\n2026-12-14T10:00:00.0000000Z ${line}\n2026-12-14T10:00:00.0000000Z ${end}`,
+      `\n.ssh/key-file:2:${line}\n.ssh/key-file:3:${end}`,
+      `\x1b[0m\n\x1b[32m${line}\x1b[0m\n${end}`,
+    ]) {
+      expect(
+        redactSecrets(`a -----BEGIN OPENSSH PRIVATE KEY-----${lines} b`),
+      ).toBe("a [REDACTED_PRIVATE_KEY] b");
+    }
+    const cut = `-----BEGIN RSA PRIVATE KEY-----\n${line}\n${line}`;
+    expect(redactSecrets(cut)).toBe("[REDACTED_PRIVATE_KEY]");
+  });
+
+  it("should keep text that only names a private key's header", () => {
+    const prose = `\`-----BEGIN PRIVATE KEY-----\` changed in ${"a1".repeat(20)}. ${"Some more text. ".repeat(20)}It ends with \`-----END PRIVATE KEY-----\`.`;
+    expect(redactSecrets(prose)).toBe(prose);
+    const content =
+      "Starts with `-----BEGIN PRIVATE KEY-----`. The rest is base64, up to `-----END PRIVATE KEY-----`.";
+    expect(redactSecrets(content)).toBe(content);
+  });
+
+  it("should redact stateless GitHub installation tokens", () => {
+    const jwt = `eyJ${"a".repeat(30)}.eyJ${"b".repeat(300)}.${"c".repeat(86)}`;
+    expect(sanitizeContent(`t=ghs_123456_${jwt} end`)).toBe(
+      "t=[REDACTED_GITHUB_TOKEN] end",
+    );
+  });
+
   it("should redact Slack tokens", () => {
     expect(redactSecrets("token=xoxb-1234567890-abcdefghijkl")).toBe(
       "token=[REDACTED_SLACK_TOKEN]",
