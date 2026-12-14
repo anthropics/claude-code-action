@@ -220,37 +220,53 @@ function snapshotSensitivePath(
 const isPackageJson = (name: Buffer): boolean =>
   /^package\.json$/i.test(name.toString().normalize("NFKC"));
 
+const isTaken = (path: Buffer): boolean =>
+  lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+
+function freePath(path: Buffer): Buffer {
+  for (let i = 2; ; i++) {
+    const free = Buffer.concat([path, Buffer.from(`-${i}`)]);
+    if (!isTaken(free)) return free;
+  }
+}
+
 /**
  * The path for a review copy. A package.json gets another name, so that npm doesn't take
- * it for one of this repository's packages. Nothing that is there already is replaced,
- * unless it's the same.
+ * it for one of this repository's packages. It always gets the same one: another file
+ * that has it makes way. Nothing that is there is lost.
  */
 export function reviewCopyPath(path: Buffer, content?: Buffer): Buffer {
-  const add = () => {
-    path = Buffer.concat([path, Buffer.from(".txt")]);
-  };
-  if (isPackageJson(path.subarray(path.lastIndexOf("/") + 1))) add();
-  for (;;) {
-    const stats = lstatSync(path, { throwIfNoEntry: false });
-    if (
-      !stats ||
-      (content && stats.isFile() && readFileSync(path).equals(content))
-    ) {
-      return path;
-    }
-    add();
+  const isRenamed = isPackageJson(path.subarray(path.lastIndexOf("/") + 1));
+  const copy = isRenamed ? Buffer.concat([path, Buffer.from(".txt")]) : path;
+  if (!isTaken(copy)) return copy;
+  if (
+    content &&
+    lstatSync(copy).isFile() &&
+    readFileSync(copy).equals(content)
+  ) {
+    return copy;
   }
+  if (!isRenamed) return freePath(copy);
+  renameSync(copy, freePath(copy));
+  return copy;
 }
 
 /** Gives the review copies in a directory that need another name that name. */
 function renamePackageJsonCopies(dir: Buffer): void {
+  const pathOf = (name: Buffer) => Buffer.concat([dir, Buffer.from("/"), name]);
   for (const name of readdirSync(dir, { encoding: "buffer" })) {
-    let path: Buffer = Buffer.concat([dir, Buffer.from("/"), name]);
-    if (isPackageJson(name)) {
-      const from = path;
-      path = reviewCopyPath(from);
-      renameSync(from, path);
+    if (!isPackageJson(name)) continue;
+    const path = pathOf(name);
+    try {
+      renameSync(path, reviewCopyPath(path));
+    } catch {
+      // The new name can be too long.
+      core.warning("Left out a package.json from the copies for review");
+      rmSync(path, { recursive: true, force: true });
     }
+  }
+  for (const name of readdirSync(dir, { encoding: "buffer" })) {
+    const path = pathOf(name);
     if (lstatSync(path).isDirectory()) renamePackageJsonCopies(path);
   }
 }

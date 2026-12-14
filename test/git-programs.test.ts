@@ -125,6 +125,7 @@ describe("refuseGitProgramsInCheckout", () => {
     "/usr/bin/nodejs filter.js",
     "/usr/bin/php8.3 filter",
     "/usr/bin/lua5.4 filter",
+    "/bin/ash filter",
     "bun /opt/filter.ts",
     "'~/bin/filter'",
     '"~/bin/filter" %f',
@@ -153,7 +154,7 @@ describe("refuseGitProgramsInCheckout", () => {
     "cat | tr 'a-z' n-za-m",
     '"$RUNNER_TEMP"/filter',
     "${RUNNER_TEMP}/filter %f",
-    "'@/temp/other filter' --name x",
+    "'@/temp/other filter' --name=x %f",
     "~/bin/filter",
     "/opt/filter.sh %f",
     "/opt/python-filter.py",
@@ -243,6 +244,19 @@ describe("refuseGitProgramsInCheckout", () => {
     expect(refuseGitProgramsInCheckout).toThrow("(filter.x.clean)");
   });
 
+  test("follows a link to what doesn't exist yet", () => {
+    symlinkSync(join(repo, "build", "filter"), join(dir, "link"));
+    git("config", "filter.x.clean", join(dir, "link"));
+    expect(refuseGitProgramsInCheckout).toThrow("(filter.x.clean)");
+  });
+
+  test("stops at links that lead to each other", () => {
+    symlinkSync(join(dir, "b"), join(dir, "a"));
+    symlinkSync(join(dir, "a"), join(dir, "b"));
+    git("config", "filter.x.clean", join(dir, "a"));
+    expect(refuseGitProgramsInCheckout).not.toThrow();
+  });
+
   test("checks programs in a config file that isn't in use yet", () => {
     const later = join(dir, "temp/later.config");
     write(later, '[filter "x"]\n\tclean = ./scripts/filter\n');
@@ -292,6 +306,19 @@ describe("refuseGitProgramsInCheckout", () => {
     symlinkSync(join(dir, "temp"), "conf");
     git("add", "conf");
     git("config", "include.path", "../conf/config");
+    expect(refuseGitProgramsInCheckout).toThrow("includes a file");
+  });
+
+  test("refuses a config file that is tracked in another case", () => {
+    write(".home/.gitconfig", "[core]\n\tabbrev = 12\n");
+    process.env.HOME = join(repo, ".home");
+    const oid = git("hash-object", "-w", ".home/.gitconfig").trim();
+    git(
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `100644,${oid},.HOME/.gitconfig`,
+    );
     expect(refuseGitProgramsInCheckout).toThrow("includes a file");
   });
 

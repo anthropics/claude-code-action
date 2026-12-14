@@ -140,7 +140,12 @@ describe("in a shallow checkout of the default branch", () => {
   let originalCwd: string;
   let dir: string;
   let head: string;
-  const allowForkPrs = process.env.ALLOW_FORK_PRS;
+  const saved = new Map(
+    ["ALLOW_FORK_PRS", "GIT_EXTERNAL_DIFF", "HOME"].map((name) => [
+      name,
+      process.env[name],
+    ]),
+  );
   const git = (cwd: string, ...args: string[]) =>
     execFileSync(
       "git",
@@ -175,11 +180,16 @@ describe("in a shallow checkout of the default branch", () => {
     git(checkout, "checkout", "-B", "trunk", "origin/trunk");
     process.chdir(checkout);
     process.env.ALLOW_FORK_PRS = "true";
+    // The git config of whoever runs the tests must not count.
+    process.env.HOME = dir;
+    delete process.env.GIT_EXTERNAL_DIFF;
   });
 
   afterEach(() => {
-    if (allowForkPrs === undefined) delete process.env.ALLOW_FORK_PRS;
-    else process.env.ALLOW_FORK_PRS = allowForkPrs;
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     process.chdir(originalCwd);
     rmSync(dir, { recursive: true, force: true });
   });

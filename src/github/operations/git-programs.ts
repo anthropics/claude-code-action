@@ -1,5 +1,5 @@
 import { execFileSync } from "child_process";
-import { lstatSync, realpathSync } from "fs";
+import { lstatSync, readlinkSync, realpathSync } from "fs";
 import { homedir } from "os";
 import {
   basename,
@@ -116,13 +116,20 @@ const isInside = (path: string, parent: string): boolean => {
   );
 };
 
-/** Follows links as far as the path exists. */
-function realPath(path: string): string {
+/** Follows links, also where what they lead to doesn't exist. */
+function realPath(path: string, depth = 0): string {
   try {
     return realpathSync(path);
   } catch {
     const parent = dirname(path);
-    return parent === path ? path : join(realPath(parent), basename(path));
+    if (parent === path) return path;
+    const place = join(realPath(parent, depth), basename(path));
+    try {
+      const target = resolve(dirname(place), readlinkSync(place));
+      return depth < 40 ? realPath(target, depth + 1) : place;
+    } catch {
+      return place;
+    }
   }
 }
 
@@ -246,8 +253,11 @@ function isSafe(command: string, locate: Locate): boolean {
       const [script, ...rest] = args;
       return isOutside(script) && rest.every(namesNoFileInside);
     }
+    // Another word could be a file that it runs.
+    const isFlag = (arg: string) => /^(-.*|%\w|\d+)$/.test(arg);
     return (
       !isInPath &&
+      args.every((arg) => isFlag(arg) || isOutside(arg)) &&
       ![program, ...args].some(
         (word) =>
           RUNS_OTHER_CODE.test(basename(word)) ||
@@ -289,13 +299,13 @@ export function refuseGitProgramsInCheckout(): void {
       if (!isOnDisk(join(root, place))) return true;
       const parts = place.split(sep);
       const paths = parts.map((_, i) => parts.slice(0, i + 1).join("/"));
-      const tracked = runGit(
-        ["ls-files", "-z", "--", ...paths.map((path) => `:(literal)${path}`)],
-        root,
-      );
+      // File systems can ignore case, and how a character is encoded.
+      const fold = (path: string) => path.normalize("NFKC").toLowerCase();
+      const folded = paths.map(fold);
+      const tracked = runGit(["ls-files", "-z"], root);
       return (
         tracked === undefined ||
-        tracked.split("\0").some((path) => paths.includes(path))
+        tracked.split("\0").some((path) => folded.includes(fold(path)))
       );
     });
   if ([...activeFiles, ...included.files].some(isFromCheckout)) {

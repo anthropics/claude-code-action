@@ -654,8 +654,8 @@ describe("restoreToolConfigFromBase", () => {
       expect(existsSync("pkgs/extra/package.json")).toBe(false);
       expect(existsSync("pkgs/claude/package.json")).toBe(false);
       expect(read(".claude-pr/extra/package.json.txt")).toBe(tool);
-      expect(read(".claude-pr/.claude/package.json.txt")).toBe("other");
-      expect(read(".claude-pr/.claude/package.json.txt.txt")).toBe(tool);
+      expect(read(".claude-pr/.claude/package.json.txt")).toBe(tool);
+      expect(read(".claude-pr/.claude/package.json.txt-2")).toBe("other");
       expect(
         read(".claude-pr/.claude/a/package.json.txt/package.json.txt"),
       ).toBe(tool);
@@ -674,7 +674,7 @@ describe("restoreToolConfigFromBase", () => {
       copy("p/package.json", "one");
       expect(readdirSync(".claude-pr/p").sort()).toEqual([
         "package.json.txt",
-        "package.json.txt.txt",
+        "package.json.txt-2",
       ]);
       expect(read(".claude-pr/p/package.json.txt")).toBe("one");
     });
