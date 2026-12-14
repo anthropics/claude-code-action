@@ -139,6 +139,42 @@ function codeSpan(code: string): string {
   return `${delimiter}${pad}${text}${pad}${delimiter}`;
 }
 
+/** The text of each code span and code block in GitHub's HTML. */
+export function displayedCode(html: string): string[] {
+  const codes: string[] = [];
+  let depth = 0;
+  new HTMLRewriter()
+    .on("pre, code", {
+      element(el) {
+        if (!el.canHaveContent) return;
+        if (depth++ === 0) codes.push("");
+        el.onEndTag(() => {
+          depth--;
+        });
+      },
+    })
+    .onDocument({
+      text(chunk) {
+        if (depth > 0) codes[codes.length - 1] += chunk.text;
+      },
+    })
+    .transform(html);
+  return codes.map(decodeEntities);
+}
+
+/** All the text in GitHub's HTML, without any marks for its structure. */
+export function pageText(html: string): string {
+  let text = "";
+  new HTMLRewriter()
+    .onDocument({
+      text(chunk) {
+        text += chunk.text;
+      },
+    })
+    .transform(html);
+  return decodeEntities(text);
+}
+
 export function githubHtmlToText(
   html: string,
   imageUrlMap?: Map<string, string>,
@@ -345,7 +381,9 @@ export function githubHtmlToText(
           (side) => parseFloat(el.getAttribute(side) ?? "") < 2,
         );
         if (tiny) return;
-        const src = el.getAttribute("src") ?? "";
+        const src = el.getAttribute("src")?.trim();
+        // Nor can one without a source.
+        if (!src) return;
         shown++;
         write(`![](${localImage(src) ?? promptUrl(src)})`);
         return;

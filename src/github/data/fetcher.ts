@@ -22,6 +22,7 @@ import type {
 } from "../types";
 import type { CommentWithImages } from "../utils/image-downloader";
 import { downloadCommentImages } from "../utils/image-downloader";
+import { needsRendering } from "../utils/typed-text";
 import { retryWithBackoff } from "../../utils/retry";
 import {
   parseActorFilter,
@@ -249,6 +250,24 @@ export function extractOriginalBody(
 }
 
 /**
+ * Extracts the text of the comment or review that triggered the run, if one did.
+ */
+export function extractTriggerComment(
+  context: ParsedGitHubContext,
+): string | undefined {
+  if (
+    isIssueCommentEvent(context) ||
+    isPullRequestReviewCommentEvent(context)
+  ) {
+    return context.payload.comment.body;
+  } else if (isPullRequestReviewEvent(context)) {
+    return context.payload.review.body ?? undefined;
+  }
+
+  return undefined;
+}
+
+/**
  * Filters comments to only include those that existed in their final state before the trigger time.
  * This prevents malicious actors from editing comments after the trigger to inject harmful content.
  *
@@ -386,6 +405,7 @@ type FetchDataParams = {
   triggerTime?: string;
   originalTitle?: string;
   originalBody?: string | null;
+  triggerComment?: string;
   includeCommentsByActor?: string;
   excludeCommentsByActor?: string;
 };
@@ -402,6 +422,8 @@ export type FetchDataResult = {
   reviewData: { nodes: GitHubReview[] } | null;
   imageUrlMap: Map<string, string>;
   triggerDisplayName?: string | null;
+  /** GitHub's rendering of the triggering comment, if it was needed. */
+  triggerCommentHTML?: string;
 };
 
 export async function fetchGitHubData({
@@ -413,6 +435,7 @@ export async function fetchGitHubData({
   triggerTime,
   originalTitle,
   originalBody,
+  triggerComment,
   includeCommentsByActor,
   excludeCommentsByActor,
 }: FetchDataParams): Promise<FetchDataResult> {
@@ -648,6 +671,13 @@ export async function fetchGitHubData({
     triggerDisplayName = await fetchUserDisplayName(octokits, triggerUsername);
   }
 
+  // The triggering comment is used as typed. Its rendering is only needed to
+  // tell what is code in it, which is kept exactly.
+  const triggerCommentHTML =
+    triggerComment && needsRendering(triggerComment)
+      ? await renderMarkdown(octokits, triggerComment, repository)
+      : undefined;
+
   // Use the original title from the webhook payload if provided
   if (originalTitle !== undefined) {
     contextData.title = originalTitle;
@@ -661,6 +691,7 @@ export async function fetchGitHubData({
     reviewData,
     imageUrlMap,
     triggerDisplayName,
+    triggerCommentHTML,
   };
 }
 
@@ -685,7 +716,7 @@ async function renderMarkdown(
   } catch (error) {
     const status = (error as { status?: number }).status;
     console.warn(
-      `GitHub couldn't render a body${status ? ` (HTTP ${status})` : ""}`,
+      `GitHub couldn't render a body or comment${status ? ` (HTTP ${status})` : ""}`,
     );
     return undefined;
   }

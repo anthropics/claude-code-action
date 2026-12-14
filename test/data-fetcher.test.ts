@@ -2042,7 +2042,7 @@ describe("GitHub's rendering of the body", () => {
   });
   const fetch = (
     octokits: ReturnType<typeof mockOctokits>,
-    extra: { originalBody?: string },
+    extra: { originalBody?: string; triggerComment?: string },
   ) =>
     fetchGitHubData({
       octokits: octokits as any,
@@ -2086,6 +2086,25 @@ describe("GitHub's rendering of the body", () => {
     );
 
     expect(result.contextData.bodyHTML).toBeUndefined();
+  });
+
+  it("renders the triggering comment only to tell code from hidden text", async () => {
+    const render = jest.fn().mockResolvedValue({ data: "<p>@claude fix</p>" });
+    const octokits = mockOctokits("Body", "<p>Body</p>", render);
+
+    const plain = await fetch(octokits, { triggerComment: "@claude fix" });
+    expect(plain.triggerCommentHTML).toBeUndefined();
+    expect(render).not.toHaveBeenCalled();
+
+    const result = await fetch(octokits, {
+      triggerComment: "@claude fix `x` <!-- note -->",
+    });
+    expect(render).toHaveBeenCalledWith({
+      text: "@claude fix `x` <!-- note -->",
+      mode: "gfm",
+      context: "test-owner/test-repo",
+    });
+    expect(result.triggerCommentHTML).toBe("<p>@claude fix</p>");
   });
 });
 
