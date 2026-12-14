@@ -35,7 +35,7 @@ type Piece = {
 const MARKERS = "[ \\t>*+\\-\\d.)]*";
 // Its value is only looked at, because another attribute can start in there.
 const ATTRIBUTE = new RegExp(
-  `(?:\\s|(?<=["']))(?:alt|title|aria-label|data-[a-zA-Z0-9-]+|placeholder|[\\w-]*&#\\w+;[\\w&#;-]*)\\s*=(?=(\\s*)("[^"]*"|'[^']*'|[^\\s>]+))`,
+  `(?:\\s|(?<=["'])|/(?<=(?:<[a-zA-Z][\\w-]{0,30}|["'])/))(?:alt|title|aria-label|data-[a-zA-Z0-9-]+|placeholder|[\\w-]*&#\\w+;[\\w&#;-]*)\\s*=(?=(\\s*)("[^"]*"|'[^']*'|[^\\s>]+))`,
   "gi",
 );
 const FENCE_WORDS = new RegExp(
@@ -48,9 +48,10 @@ const LINK_DEFINITION = new RegExp(
   "gm",
 );
 const FOOTNOTE = new RegExp(`^${MARKERS}(?=\\[\\^[^\\]\\s]+\\]:)`, "gm");
-// The first word of a line, after any marks that open a block or emphasis.
+// The first word of a line, after any marks that open a block or emphasis, and
+// after a mention. A URL or the like is no such word, because GitHub shortens it.
 const FIRST_WORD = new RegExp(
-  `^${MARKERS}(?:\\[[ xX]\\] +)?[*_"'(#@\`]*(?:<!-- *)?\\p{L}+`,
+  `^${MARKERS}(?:\\[[ xX]\\] +)?(?:@\\S+ +)?[*_"'(#\`]*(?:<!-- *)?\\p{L}+(?=[\\s,;!?*_"')\`]|$)`,
   "u",
 );
 
@@ -71,29 +72,36 @@ export async function sanitizeTypedText(
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     const { pieces, lineProbes } = findPieces(text);
     if (!samePieces(text, pieces)) break;
-    if (pieces.length === 0) {
-      return redactGitHubTokens(stripInvisibleCharacters(text));
-    }
+    const entities = pieces.filter((piece) => piece.isEntity);
+    const others = pieces.filter((piece) => !piece.isEntity);
+
     // Entities are only displayed as typed in code.
     const mayHaveCode = /`|~~~|^(?: {4}|\t)/m.test(text);
-    if (!mayHaveCode && pieces.every((piece) => piece.isEntity)) {
-      text = normalizeHtmlEntities(text);
-      continue;
+    let marks: IsShown | "failed" | "changed" = () => false;
+    if (others.length > 0 || (entities.length > 0 && mayHaveCode)) {
+      marks = await renderMarks(text, pieces, lineProbes, render);
+      if (marks === "changed" && lineProbes.length > 0) {
+        marks = await renderMarks(text, pieces, [], render);
+      }
     }
-
-    const marks = await renderMarks(text, pieces, lineProbes, render);
     if (marks === "failed") return sanitizeContent(typed);
     if (marks === "changed") break;
-    const result = takeOut(text, pieces, marks);
-    if (result === text) {
-      return redactGitHubTokens(stripInvisibleCharacters(text));
+
+    const result = takeOut(text, others, marks);
+    if (result !== text) {
+      text = result;
+      continue;
     }
-    text = result;
+    // What decoding completes wasn't there for GitHub to show.
+    const decoded = takeOut(text, entities, marks);
+    const left = findPieces(decoded).pieces.filter((piece) => !piece.isEntity);
+    if (left.length !== others.length) break;
+    return redactGitHubTokens(stripInvisibleCharacters(decoded));
   }
   // The page can't tell what is hidden, so take out all that may be.
-  const sanitized = sanitizeContent(typed);
-  const { pieces } = findPieces(sanitized);
-  return takeOut(sanitized, pieces, () => false);
+  const takeOutAll = (from: string) =>
+    takeOut(from, findPieces(from).pieces, () => false);
+  return takeOutAll(sanitizeContent(takeOutAll(typed)));
 }
 
 // GitHub reads invisible characters as part of the text. Whether taking them

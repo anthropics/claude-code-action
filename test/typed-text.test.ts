@@ -38,6 +38,7 @@ describe("sanitizeTypedText", () => {
       ['<b ti&#116;le="hidden">a</b>', /<b.*?>/, "<b>a</b>"],
       ["![hidden [b [c]]](a.png)", /!\[.*\)/, "![](a.png)"],
       ['<b title= alt="b hidden">a</b>', /<b.*?>/, "<b>a</b>"],
+      ["<b/alt='hidden'>a</b>", /<b.*?>/, "<b>a</b>"],
       ["<b&#32;alt='hidden'>a</b>", /<b.*?>/, "<b>a</b>"],
       ["a ![hidden]\n\n[hidden]: https://e.com", /!\[[^]*/, "a ![]\n\n"],
       ["![^hidden words](a.png)", /!\[.*\)/, "![](a.png)"],
@@ -150,10 +151,25 @@ describe("sanitizeTypedText", () => {
     ).not.toContain("hidden");
   });
 
+  it("keeps a request with a URL that GitHub shortens", async () => {
+    const text =
+      "It opens with `<!--`, see\nhttps://github.com/o/r/pull/7\nAdd a test.";
+    const render = async (markdown: string) =>
+      showsAll(markdown.replace("https://github.com/o/r/pull/7", "#7"));
+    expect(await sanitizeTypedText(text, render)).toBe(text);
+  });
+
+  it("doesn't go by a page of decoded text", async () => {
+    const text =
+      "&#126;&#126;&#126;\n<img&#32;alt='hidden'>\n&#126;&#126;&#126;";
+    expect(await sanitizeTypedText(text, showsAll)).not.toContain("hidden");
+  });
+
   it("handles invisible characters inside a comment's marks", async () => {
     for (const text of [
       "a <!-- b --\u200B> hidden -->",
       "a <!--\u200B> hidden -->",
+      'a <b\ftitle="hidden">',
       'a <!-- b --><p al\u200Bt="hidden words">',
     ]) {
       expect(await sanitizeTypedText(text, page([/<!--.*-->/]))).not.toContain(
@@ -183,6 +199,7 @@ describe("sanitizeTypedText", () => {
       "```a b\n",
       "[^1]: a\n\n",
       "&#97;`",
+      "a-",
       `[a]:${" ".repeat(60000)}`,
       `title${" ".repeat(60000)}`,
     ]) {

@@ -1115,12 +1115,14 @@ describe("formatReviewComments", () => {
 
 describe("formatTypedBody", () => {
   test("points an image to its downloaded file, whatever its title was", () => {
-    const url = "https://github.com/user-attachments/assets/a1b2";
+    const url =
+      "https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555";
     const map = new Map([
       [`${url} "Screenshot"`, "/tmp/a.png"],
       [`not ${url}`, "/tmp/b.png"],
       [`https://github.com ${url}`, "/tmp/c.png"],
       [`https://github.com/user-attachments/files/1/a ${url}`, "/tmp/d.png"],
+      [`https://github.com/user-attachments/assets/1 ${url}`, "/tmp/e.png"],
     ]);
     expect(
       formatTypedBody(
