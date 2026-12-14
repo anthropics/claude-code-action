@@ -1557,54 +1557,27 @@ describe("extractUserRequestFromContext", () => {
     expect(fromComment("outsider", "maintainer")).toBeNull();
   });
 
-  test("leaves out of a comment what GitHub doesn't display", () => {
-    const body =
-      "<!-- @claude /hidden -->@claude /fix\u200B the `<!-- shown -->` mark " +
-      '<!-- hidden --> ![hidden](a.png) <b title="hidden">now</b>';
-    const fromComment = (triggerCommentHTML?: string) =>
+  test("takes the request from the text without its hidden parts", () => {
+    const fromComment = (requestText?: string) =>
       extractUserRequestFromContext(
         {
           repository: "o/r",
           triggerPhrase: "@claude",
           claudeCommentId: "1",
-          eventData: { eventName: "issue_comment", commentBody: body },
+          eventData: {
+            eventName: "issue_comment",
+            commentBody: "<!-- @claude /hidden -->@claude /fix it",
+          },
           githubContext: {
             eventName: "issue_comment",
             actor: "maintainer",
             payload: { comment: { user: { login: "maintainer" } } },
           },
         } as any,
-        { contextData: {}, triggerCommentHTML } as any,
+        { contextData: {}, requestText } as any,
       );
-    expect(
-      fromComment(
-        "<p>@claude /fix\u200B the <code>&lt;!-- shown --&gt;</code> mark  " +
-          '<img src="a.png" alt="hidden"> <b title="hidden">now</b></p>',
-      ),
-    ).toBe("/fix the `<!-- shown -->` mark  ![](a.png) <b>now</b>");
-    // If GitHub couldn't render it, anything that may be hidden goes.
-    expect(fromComment()).toBe("/fix the `` mark  ![](a.png) <b>now</b>");
-  });
-
-  test("leaves out of a body what GitHub doesn't display", () => {
-    expect(
-      extractUserRequestFromContext(
-        {
-          repository: "o/r",
-          triggerPhrase: "@claude",
-          claudeCommentId: "1",
-          eventData: { eventName: "issues", eventAction: "opened" },
-          githubContext: { actor: "maintainer" },
-        } as any,
-        {
-          contextData: {
-            body: "@claude add `alt=" + '"Logo"' + "` <!-- hidden -->",
-            bodyHTML: '<p>@claude add <code>alt="Logo"</code> </p>',
-            author: { __typename: "User", login: "maintainer" },
-          },
-        } as any,
-      ),
-    ).toBe('add `alt="Logo"`');
+    expect(fromComment("@claude /fix this")).toBe("/fix this");
+    expect(fromComment()).toBe("/fix it");
   });
 
   test("ignores the body when its author is unknown", () => {

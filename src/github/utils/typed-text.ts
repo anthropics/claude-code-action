@@ -1,340 +1,304 @@
 // Takes out of Markdown, as its author typed it, the text that GitHub doesn't
-// display. A request can be about an HTML comment or an attribute, so GitHub's
-// rendering decides: code is kept exactly, and so is other text that the page
-// shows.
+// display. A request can be about an HTML comment or an attribute, and whether
+// GitHub displays one depends on everything around it. So a mark is put inside
+// each piece that may be hidden, GitHub renders the text, and the pieces whose
+// marks the page doesn't show are taken out.
 
-import { decodeEntities, displayedCode, pageText } from "./html-to-text";
+import { randomBytes } from "crypto";
+import { pageText } from "./html-to-text";
 import {
   normalizeHtmlEntities,
+  redactGitHubTokens,
   sanitizeContent,
   stripInvisibleCharacters,
-  redactGitHubTokens,
 } from "./sanitizer";
+
+/** Returns the HTML GitHub shows for some Markdown, or undefined if it can't. */
+export type Render = (markdown: string) => Promise<string | undefined>;
+
+type IsShown = (probe: number) => boolean;
+// A piece of the text that may be hidden. The mark goes at `probe`, where it
+// can't change what the text around it means.
+type Piece = {
+  probe: number;
+  start: number;
+  end: number | ((isShown: IsShown) => number);
+  replacement: string;
+  isEntity?: boolean;
+};
 
 // Quote, list and indentation marks that a line can start with.
 const MARKERS = "[ \\t>*+\\-\\d.)]*";
-
-// What may be code: a fenced block, an indented block or a code span.
-const CODE_START = new RegExp(
-  `^${MARKERS}(?:\`{3}|~{3})|^(?: {4}|\\t)|\`+`,
+const ATTRIBUTE = new RegExp(
+  `(?:\\s|(?<=["']))(?:alt|title|aria-label|data-[a-zA-Z0-9-]+|placeholder|[\\w-]*&#\\w+;[\\w&#;-]*)\\s*=\\s*(?=("[^"]*"|'[^']*'|[^\\s>]+))["']?`,
+  "gi",
+);
+const FENCE_WORDS = new RegExp(
+  `^${MARKERS}(?:\`{3,}(?=[^\`\\n]*$)|~{3,})(?![\`~])(?:[ \\t]*[\\w+#.-]{1,30}(?=[ \\t]))?[ \\t]*(?=\\S)(?![\\w+#.-]{1,30}[ \\t]*$)`,
   "gm",
 );
-// Only a fence of tildes can have a backtick on its line.
-const FENCE_MARKS = "(?:`{3,}(?=[^`\\n]*$)|~{3,})";
-const FENCE_START = new RegExp(
-  `^(${MARKERS})(${FENCE_MARKS})([^\\n]*)(?:\\n|(?![\\s\\S]))`,
-  "my",
-);
-const INDENTED = /^(?:(?: {4}|\t).*(?:\n|$)|[ \t]*\n(?=[ \t]*\n| {4}|\t))+/my;
-const SPAN = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/y;
-const LANGUAGE = /^[ \t]*[\w+#.-]{1,30}(?=\s|$)/;
-// A fence line with more on it than a language.
-const FENCE_WORDS = new RegExp(
-  `^${MARKERS}${FENCE_MARKS}(?![\`~]|[ \\t]*[\\w+#.-]{0,30}[ \\t]*$).+$`,
-  "m",
-);
-// Text can be made to look like many fenced blocks that aren't code. This limits
-// how often the rest of it is searched for the end of one.
-const MAX_FALSE_FENCES = 100;
-
-const ATTRIBUTES = [`"[^"]*"`, `'[^']*'`, `[^\\s>]+`].map(
-  (value) =>
-    new RegExp(
-      `(?:\\s|(?<=["']))(?:alt|title|aria-label|data-[a-zA-Z0-9-]+|placeholder)\\s*=\\s*${value}`,
-      "gi",
-    ),
-);
-// At the start of a block, where an HTML tag can come before it.
-const UNCLOSED_COMMENT = new RegExp(
-  `^${MARKERS}(?:</?[a-zA-Z].*)?<!--(?![\\s\\S]*-->)`,
-  "m",
-);
-const TITLE = `(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\\((?:\\\\.|[^()\\\\])*\\))`;
-const LINK_TITLE = new RegExp(
-  `(\\]\\(\\s*(?:<[^<>\\n]*>|(?:\\\\.|[^\\s()\\\\]|\\([^\\s()]*\\))+))\\s+${TITLE}\\s*\\)`,
-  "g",
-);
-// Alt text with brackets in it, up to four deep.
-const BRACKETED = Array.from({ length: 4 }).reduce<string>(
-  (inner) => `\\[(?:\\\\.|${inner}|[^[\\]\\\\])*\\]`,
-  "(?!)",
-);
-const IMAGE_ALT = new RegExp(`!${BRACKETED}(?=[([])`, "g");
 // [label]: url "title"
 const LINK_DEFINITION = new RegExp(
-  `^(${MARKERS})(\\[(?!\\^)((?:\\\\.|[^\\[\\]\\\\])+)\\]:[ \\t]*(?:\\n[ \\t]*)?(?:<[^<>\\n]*>|[^\\s<]\\S*))((?:[ \\t]+(?:\\n[ \\t]*)?|\\n[ \\t]*)${TITLE})?[ \\t]*$`,
+  `^(${MARKERS})\\[(?!\\^)((?:\\\\.|[^\\[\\]\\\\])+)\\]:[ \\t]*(?:\\n[ \\t]*)?(?:<[^<>\\n]*(?=>)|[^\\s<]\\S*)`,
   "gm",
 );
-// [^label]: text, with the rest of its paragraph and its indented paragraphs
-const FOOTNOTE = new RegExp(
-  `^(${MARKERS})(\\[\\^[^\\]\\s]+\\]):.*(?:\\n(?![ \\t]*(?:[-*+>#|\`~\\uFDD0[]|\\d+[.)]))[ \\t]*\\S.*)*(?:\\n[ \\t]*\\n(?: {4}|\\t)[ \\t]*\\S.*)*`,
-  "gm",
-);
-
-// Line breaks and indentation differ between the source and the page.
-function compact(text: string): string {
-  return stripInvisibleCharacters(text).replace(/\s+/g, "");
-}
-
-// Text in a form that is the same in the source and on the page, unless the
-// page shows something else for it, such as an emoji.
-function comparable(text: string): string {
-  return compact(decodeEntities(text)).replace(/[*_~\\`]/g, "");
-}
-
-function occurrences(text: string, part: string): number {
-  let count = 0;
-  if (part === "") return count;
-  for (
-    let at = text.indexOf(part);
-    at >= 0;
-    at = text.indexOf(part, at + part.length)
-  ) {
-    count++;
-  }
-  return count;
-}
-
-/** Whether sanitizeTypedText needs GitHub's rendering of the text. */
-export function needsRendering(text: string): boolean {
-  return (
-    FENCE_WORDS.test(text) ||
-    takeOutHidden(text, "") !== redactGitHubTokens(normalizeText(text))
-  );
-}
+const FOOTNOTE = new RegExp(`^${MARKERS}(?=\\[\\^[^\\]\\s]+\\]:)`, "gm");
+// The first word of a line, after any marks that open a block or emphasis.
+const FIRST_WORD = new RegExp(`^${MARKERS}[*_["'(#@\`]*\\p{L}+`, "u");
 
 /**
  * @param text - Markdown as its author typed it
- * @param html - GitHub's rendering of `text`. Without it, what is hidden can't
- * be told from what is shown, so comments, attributes and the like are taken
- * out of code too.
+ * @param render - Has GitHub render Markdown. It is only called if something
+ * in the text may be hidden. If it fails, all of that is taken out.
  */
-export function sanitizeTypedText(text: string, html?: string): string {
-  if (html !== undefined) return takeOutHidden(text, html);
-  return needsRendering(text) ? sanitizeContent(text) : takeOutHidden(text, "");
-}
-
-function normalizeText(text: string): string {
-  // Unicode reserves the last two for internal use, such as holdCode's.
-  return stripInvisibleCharacters(text.replace(/\r\n?/g, "\n")).replace(
-    /[\uFDD0\uFDD1]/g,
-    "",
-  );
-}
-
-function takeOutHidden(typed: string, html: string): string {
-  const kept: string[] = [];
-  let text = holdCode(normalizeText(typed), html, kept);
-  const release = (held: string) =>
-    held.replace(/\uFDD0(\d+)\uFDD1/g, (_, index) => kept[index]!);
-
-  const source = comparable(normalizeText(typed));
-  const page = comparable(pageText(html));
-  // If the same text is in the source more often than on the page, one of them
-  // is hidden and there is no telling which, so none of them count as shown.
-  const isShown = (part: string) => {
-    const text = comparable(release(part));
-    const times = occurrences(page, text);
-    return times > 0 && times >= occurrences(source, text);
-  };
-  const stripAttributes = () => {
-    // Without a tag before it, an attribute is ordinary text.
-    const firstTag = text.search(/<[a-zA-Z/!?]/);
-    if (firstTag < 0) return;
-    for (const attribute of ATTRIBUTES) {
-      text = text.replace(attribute, (part, offset: number) =>
-        offset < firstTag || isShown(part) ? part : "",
-      );
-    }
-  };
-
-  text = text.replace(/<!--[\s\S]*?-->/g, (comment) => {
-    if (isShown(comment)) return comment;
-    // An earlier mark can be shown on the page, and not start a comment.
-    const before = comment.slice(0, comment.lastIndexOf("<!--"));
-    return isShown(before) ? before : "";
-  });
-  // A comment that starts a block and is never closed hides what follows. In a
-  // quote or list, it can end at a paragraph that the page shows.
-  const open = UNCLOSED_COMMENT.exec(text);
-  if (open) {
-    const start = open.index + open[0].length - "<!--".length;
-    const [first, ...paragraphs] = text.slice(start).split(/\n[ \t]*\n/);
-    if (!isShown(first!.split("\n")[0]!)) {
-      const shown = paragraphs.filter((paragraph) =>
-        isShown(paragraph.replace(/\[([^[\]]*)\]\([^()\n]*\)/g, "$1")),
-      );
-      text = [text.slice(0, start), ...shown].join("\n\n");
-    }
+export async function sanitizeTypedText(
+  text: string,
+  render: Render,
+): Promise<string> {
+  text = stripInvisibleCharacters(text.replace(/\r\n?/g, "\n"));
+  const { pieces, lineProbes } = findPieces(text);
+  if (pieces.length === 0) return redactGitHubTokens(text);
+  // Entities are only displayed as typed in code.
+  const mayHaveCode = /`|~~~|^(?: {4}|\t)/m.test(text);
+  if (!mayHaveCode && pieces.every((piece) => piece.isEntity)) {
+    return redactGitHubTokens(normalizeHtmlEntities(text));
   }
-  text = text.replace(IMAGE_ALT, (alt) => (isShown(alt) ? alt : "![]"));
-  text = text.replace(LINK_TITLE, "$1)");
 
-  // A definition's URL matters only if something outside definitions uses it.
-  const labelKey = (label: string) =>
-    release(label).replace(/\s+/g, " ").toLowerCase();
-  const used = new Set(
-    Array.from(
-      text
-        .replace(LINK_DEFINITION, (line, _markers, _definition, label) =>
-          isShown(`[${label}]:`) ? line : "",
-        )
-        .replace(FOOTNOTE, "")
-        .matchAll(/\[(?:\\.|[^[\]\\])+\]/g),
-      ([label]) => labelKey(label),
-    ),
-  );
-  text = text.replace(
-    LINK_DEFINITION,
-    (line, markers: string, definition: string, label: string) => {
-      if (isShown(`[${label}]:`)) return line;
-      return markers + (used.has(labelKey(`[${label}]`)) ? definition : "");
-    },
-  );
-  // GitHub leaves out a footnote that nothing refers to.
-  text = text.replace(FOOTNOTE, (footnote, markers: string, label: string) =>
-    used.has(labelKey(label)) ? footnote : markers,
-  );
-  stripAttributes();
-  text = normalizeHtmlEntities(text);
-  // Decoding can complete an attribute's name.
-  stripAttributes();
-
-  return redactGitHubTokens(release(text));
-}
-
-// Moves the code in `text` to `kept`, and leaves a mark in its place.
-function holdCode(text: string, html: string, kept: string[]): string {
-  const codes = displayedCode(html).map(compact);
-  if (codes.length === 0) return text;
-  const displayed = new Set(codes);
-  const page = compact(pageText(html));
-  const source = compact(text.replace(/^[ \t]*(?:>[ \t]*)+/gm, ""));
-  // Marks that look like code can be in an HTML block, which has no code. If
-  // the same code is in the source more often than on the page, there is no
-  // telling which is which. That only matters for code that could be markup.
-  const isSpan = (code: string) =>
-    displayed.has(code) &&
-    (!/[<>&=[\]]/.test(code) ||
-      occurrences(source, `\`${code}\``) <=
-        codes.filter((other) => other === code).length);
-  const isBlock = (code: string) =>
-    displayed.has(code) &&
-    (!/[<>&=[\]]/.test(code) ||
-      occurrences(source, code) <= occurrences(page, code));
-  const hold = (code: string) => `\uFDD0${kept.push(code) - 1}\uFDD1`;
-  let result = "";
+  // The author can't know the mark, so no text can pass for one.
+  const name = `x${randomBytes(8).toString("hex")}x`;
+  const probes = new Set([
+    ...pieces.map((piece) => piece.probe),
+    ...lineProbes,
+  ]);
+  let marked = "";
   let position = 0;
-  let fencesLeft = MAX_FALSE_FENCES;
-  let noIndentedBefore = 0;
+  for (const probe of Array.from(probes).sort((a, b) => a - b)) {
+    marked += `${text.slice(position, probe)}${name}${probe}x`;
+    position = probe;
+  }
+  const html = await render(marked + text.slice(position));
+  if (html === undefined) return sanitizeContent(text);
 
-  // Each of these returns the length of the code at `start`, and what stands
-  // for it, if GitHub displays it as code.
-  type Held = { length: number; replacement: string } | undefined;
-  const holdFence = (fence: RegExpExecArray): Held => {
-    const [head, prefix, marks, info] = fence as unknown as [
-      string,
-      string,
-      string,
-      string,
-    ];
-    const bodyStart = fence.index + head.length;
-    const depth = prefix.split(">").length - 1;
-    const quoteMarks = new RegExp(`^(?:[ \\t]*>){0,${depth}}`, "gm");
-    const closing = new RegExp(
-      `^[ \\t>]*${marks[0]}{${marks.length},}[ \\t]*$|(?![\\s\\S])`,
-      "gm",
-    );
-    closing.lastIndex = bodyStart;
-    // A line like the closing one can also be part of the code.
-    for (
-      let close = closing.exec(text);
-      close && fencesLeft > 0;
-      close = closing.exec(text)
-    ) {
-      const body = text.slice(bodyStart, close.index);
-      if (isBlock(compact(body.replace(quoteMarks, "")))) {
-        const end = close.index + close[0].length;
-        // Only a language is displayed, as the code's colors.
-        const language = LANGUAGE.exec(info)?.[0] ?? "";
-        const rest = text.slice(
-          fence.index + prefix.length + marks.length + info.length,
-          end,
-        );
-        return {
-          length: end - fence.index,
-          replacement: prefix + hold(marks + language + rest),
-        };
-      }
-      fencesLeft--;
-      if (close[0] === "") break;
-    }
-    return undefined;
-  };
-  const holdIndented = (start: number): Held => {
-    INDENTED.lastIndex = start;
-    const block = INDENTED.exec(text)?.[0];
-    if (!block) return undefined;
-    noIndentedBefore = start + block.length;
-    const firstLine = compact(/\S.*/.exec(block)?.[0] ?? "");
-    const longest = Math.max(
-      0,
-      ...Array.from(displayed, (code) =>
-        code.startsWith(firstLine) ? code.length : 0,
-      ),
-    );
-    if (longest === 0) return undefined;
-    // In a list item, the code can be followed by text indented like it.
-    let end = 0;
-    let code = "";
-    let found = 0;
-    for (const part of block.split(/(?<=\n)(?=[ \t]*\n)/)) {
-      end += part.length;
-      code += compact(part);
-      if (code.length > longest) break;
-      if (displayed.has(code)) found = end;
-    }
-    const held = block.slice(0, found).replace(/\n$/, "");
-    if (!isBlock(compact(held))) return undefined;
-    return { length: held.length, replacement: hold(held) };
-  };
-  const holdSpan = (start: number): Held => {
-    SPAN.lastIndex = start;
-    const span = SPAN.exec(text);
-    if (!span) return undefined;
-    const code = span[2]!;
-    const isCode =
-      isSpan(compact(code)) ||
-      isSpan(compact(code.replace(/\n[ \t>]*/g, "\n")));
-    return isCode
-      ? { length: span[0].length, replacement: hold(span[0]) }
-      : undefined;
+  const page = pageText(html);
+  const shown = new Map<number, number>();
+  for (const mark of page.matchAll(new RegExp(`${name}(\\d+)x`, "g"))) {
+    shown.set(Number(mark[1]), mark.index + mark[0].length);
+  }
+  const isShown = (probe: number) => {
+    const after = shown.get(probe);
+    if (after === undefined) return false;
+    // GitHub displays an entity as its character, except in code.
+    return !text.startsWith("&#", probe) || page.startsWith("&#", after);
   };
 
-  CODE_START.lastIndex = 0;
+  let result = "";
+  position = 0;
+  for (const piece of pieces) {
+    if (piece.start < position || isShown(piece.probe)) continue;
+    result += text.slice(position, piece.start) + piece.replacement;
+    position = typeof piece.end === "number" ? piece.end : piece.end(isShown);
+  }
+  return redactGitHubTokens(result + text.slice(position));
+}
+
+function findPieces(text: string): { pieces: Piece[]; lineProbes: number[] } {
+  const pieces: Piece[] = [];
+  const add = (probe: number, start: number, end: Piece["end"]) =>
+    pieces.push({ probe, start, end, replacement: "" });
+
+  // Where each line starts, and where a mark can tell if the line is shown.
+  let lines: Array<{ start: number; probe?: number }> | undefined;
+  const getLines = () => {
+    if (lines) return lines;
+    let start = 0;
+    lines = text.split("\n").map((line) => {
+      const word = FIRST_WORD.exec(line);
+      const isDefinition = /^[^\p{L}]*\[[^\]]+\]:/u.test(line);
+      const entry = {
+        start,
+        probe: word && !isDefinition ? start + word[0].length : undefined,
+      };
+      start += line.length + 1;
+      return entry;
+    });
+    return lines;
+  };
+  // The first line after `from` that the page shows.
+  const nextShownLine = (from: number, isShown: IsShown) =>
+    getLines().find(
+      (line) =>
+        line.start > from && line.probe !== undefined && isShown(line.probe),
+    )?.start ?? text.length;
+
+  const lastClose = text.lastIndexOf("-->");
   for (
-    let start = CODE_START.exec(text);
-    start;
-    start = CODE_START.exec(text)
+    let start = text.indexOf("<!--");
+    start >= 0;
+    start = text.indexOf("<!--", start + 4)
   ) {
-    const { index } = start;
-    FENCE_START.lastIndex = index;
-    const fence = fencesLeft > 0 ? FENCE_START.exec(text) : null;
-    const held =
-      (fence && holdFence(fence)) ||
-      (!fence && start[0].search(/[^\s]/) < 0 && index >= noIndentedBefore
-        ? holdIndented(index)
-        : undefined) ||
-      (start[0].startsWith("`") ? holdSpan(index) : undefined);
-    if (held) {
-      result += text.slice(position, index) + held.replacement;
-      position = index + held.length;
-      CODE_START.lastIndex = position;
+    const open = start + "<!--".length;
+    const empty = /^-?>/.exec(text.slice(open, open + 2));
+    if (empty) continue;
+    if (open <= lastClose) {
+      add(open, start, text.indexOf("-->", open) + "-->".length);
     } else {
-      // Not a block, but a code span can still start on this line.
-      const marks = start[0].search(/[`~]/);
-      if (marks > 0) CODE_START.lastIndex = index + marks;
+      getLines();
+      add(open, start, (isShown) => nextShownLine(start, isShown));
     }
   }
-  return result + text.slice(position);
+
+  for (const match of text.matchAll(ATTRIBUTE)) {
+    const value = match.index + match[0].length;
+    const quoted = /["']$/.test(match[0]);
+    const end = value - (quoted ? 1 : 0) + match[1]!.length;
+    if (end - value > (quoted ? 1 : 0)) add(value, match.index, end);
+  }
+
+  const brackets = matchingBrackets(text);
+  for (const match of text.matchAll(/!\[(?![\]^])/g)) {
+    const start = match.index + match[0].length;
+    // A bracket in code can leave the others without a match.
+    const end = brackets.get(start - 1) ?? text.indexOf("](", start);
+    if (end >= 0) add(start, start, end);
+  }
+
+  for (const match of text.matchAll(/\]\(\s*/g)) {
+    const url = match.index + match[0].length;
+    const urlEnd = destinationEnd(text, url);
+    const title = /\s+(?=["'(])/y;
+    title.lastIndex = urlEnd;
+    const space = title.exec(text);
+    if (!space) continue;
+    const open = urlEnd + space[0].length;
+    const end = titleEnd(text, open);
+    if (end !== undefined) add(open + 1, urlEnd, end);
+  }
+
+  const definitions: Array<{
+    label: string;
+    start: number;
+    urlEnd: number;
+    afterUrl: number;
+    end: number;
+  }> = [];
+  for (const match of text.matchAll(LINK_DEFINITION)) {
+    const urlEnd = match.index + match[0].length;
+    const afterUrl = urlEnd + (text[urlEnd] === ">" ? 1 : 0);
+    const title = /[ \t]*\n?[ \t]*(?=["'(])/y;
+    title.lastIndex = afterUrl;
+    const space = title.exec(text);
+    let end = afterUrl;
+    if (space && space[0] !== "") {
+      end = titleEnd(text, afterUrl + space[0].length) ?? afterUrl;
+    }
+    const start = match.index + match[1]!.length;
+    definitions.push({
+      label: labelKey(match[2]!),
+      start,
+      urlEnd,
+      afterUrl,
+      end,
+    });
+  }
+  if (definitions.length > 0) {
+    const used = new Set<string>();
+    let next = 0;
+    for (const match of text.matchAll(/\[((?:\\.|[^[\]\\])+)\]/g)) {
+      while (next < definitions.length && definitions[next]!.end <= match.index)
+        next++;
+      const inside = definitions[next];
+      if (!inside || match.index < inside.start) used.add(labelKey(match[1]!));
+    }
+    for (const { label, start, urlEnd, afterUrl, end } of definitions) {
+      // The URL matters only if something uses the label.
+      if (!used.has(label)) add(urlEnd, start, end);
+      else if (end > afterUrl) add(urlEnd, afterUrl, end);
+    }
+  }
+
+  for (const match of text.matchAll(FOOTNOTE)) {
+    const start = match.index + match[0].length;
+    const probe = text.indexOf("]:", start) + "]:".length;
+    getLines();
+    add(probe, start, (isShown) => {
+      // A paragraph that isn't indented ends it. A comment is looked at by
+      // itself, since it can go on after the footnote.
+      const block = /\n[ \t]*\n(?! {4}|\t|[ \t]*\n)|\n(?=.*<!--)/g;
+      block.lastIndex = probe;
+      const blockEnd = block.exec(text)?.index ?? text.length;
+      return Math.min(blockEnd, nextShownLine(start, isShown));
+    });
+  }
+
+  for (const match of text.matchAll(FENCE_WORDS)) {
+    const probe = match.index + match[0].length;
+    const start = match.index + match[0].trimEnd().length;
+    const lineEnd = text.indexOf("\n", probe);
+    add(probe, start, lineEnd < 0 ? text.length : lineEnd);
+  }
+
+  for (const match of text.matchAll(/&#(?:\d+|[xX][0-9a-fA-F]+);/g)) {
+    const decoded = normalizeHtmlEntities(match[0]);
+    if (decoded !== match[0]) {
+      const start = match.index;
+      pieces.push({
+        probe: start,
+        start,
+        end: start + match[0].length,
+        replacement: decoded,
+        isEntity: true,
+      });
+    }
+  }
+
+  pieces.sort((a, b) => a.start - b.start);
+  const lineProbes = (lines ?? []).flatMap(({ probe }) => probe ?? []);
+  return { pieces, lineProbes };
+}
+
+function labelKey(label: string): string {
+  return label.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+// Where the bracket that closes each opening one is, in the same paragraph.
+function matchingBrackets(text: string): Map<number, number> {
+  const matches = new Map<number, number>();
+  let open: number[] = [];
+  for (const { 0: mark, index } of text.matchAll(/\\[^\n]|[[\]]|\n[ \t]*\n/g)) {
+    if (mark === "[") open.push(index);
+    else if (mark === "]") {
+      const start = open.pop();
+      if (start !== undefined) matches.set(start, index);
+    } else if (mark[0] === "\n") open = [];
+  }
+  return matches;
+}
+
+// Where a link's URL ends.
+function destinationEnd(text: string, start: number): number {
+  if (text[start] === "<") {
+    const bracketed = /<[^<>\n]*>/y;
+    bracketed.lastIndex = start;
+    return start + (bracketed.exec(text)?.[0].length ?? 0);
+  }
+  let depth = 0;
+  let i = start;
+  for (; i < text.length; i++) {
+    const char = text[i]!;
+    if (/\s/.test(char)) break;
+    if (char === "\\") i++;
+    // Markdown allows 32 levels of parentheses.
+    else if (char === "(" && ++depth > 32) break;
+    else if (char === ")" && depth-- === 0) break;
+  }
+  return i;
+}
+
+// Where the title that opens at `open` ends, after its closing mark.
+function titleEnd(text: string, open: number): number | undefined {
+  const title =
+    /(?:"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\((?:\\[^]|[^()\\])*\))/y;
+  title.lastIndex = open;
+  const match = title.exec(text);
+  return match ? open + match[0].length : undefined;
 }

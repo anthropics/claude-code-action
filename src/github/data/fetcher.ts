@@ -22,7 +22,7 @@ import type {
 } from "../types";
 import type { CommentWithImages } from "../utils/image-downloader";
 import { downloadCommentImages } from "../utils/image-downloader";
-import { needsRendering } from "../utils/typed-text";
+import { sanitizeTypedText } from "../utils/typed-text";
 import { retryWithBackoff } from "../../utils/retry";
 import {
   parseActorFilter,
@@ -250,9 +250,10 @@ export function extractOriginalBody(
 }
 
 /**
- * Extracts the text of the comment or review that triggered the run, if one did.
+ * Extracts the text that can hold the request: the comment or review that
+ * triggered the run or, for an issue or pull request event, the body.
  */
-export function extractTriggerComment(
+export function extractRequestText(
   context: ParsedGitHubContext,
 ): string | undefined {
   if (
@@ -264,7 +265,7 @@ export function extractTriggerComment(
     return context.payload.review.body ?? undefined;
   }
 
-  return undefined;
+  return extractOriginalBody(context) ?? undefined;
 }
 
 /**
@@ -405,7 +406,8 @@ type FetchDataParams = {
   triggerTime?: string;
   originalTitle?: string;
   originalBody?: string | null;
-  triggerComment?: string;
+  /** The text that can hold the request, as typed. */
+  requestText?: string;
   includeCommentsByActor?: string;
   excludeCommentsByActor?: string;
 };
@@ -422,8 +424,11 @@ export type FetchDataResult = {
   reviewData: { nodes: GitHubReview[] } | null;
   imageUrlMap: Map<string, string>;
   triggerDisplayName?: string | null;
-  /** GitHub's rendering of the triggering comment, if it was needed. */
-  triggerCommentHTML?: string;
+  /**
+   * The text that can hold the request, as typed but without what GitHub
+   * doesn't display.
+   */
+  requestText?: string;
 };
 
 export async function fetchGitHubData({
@@ -435,7 +440,7 @@ export async function fetchGitHubData({
   triggerTime,
   originalTitle,
   originalBody,
-  triggerComment,
+  requestText,
   includeCommentsByActor,
   excludeCommentsByActor,
 }: FetchDataParams): Promise<FetchDataResult> {
@@ -671,13 +676,6 @@ export async function fetchGitHubData({
     triggerDisplayName = await fetchUserDisplayName(octokits, triggerUsername);
   }
 
-  // The triggering comment is used as typed. Its rendering is only needed to
-  // tell what is code in it, which is kept exactly.
-  const triggerCommentHTML =
-    triggerComment && needsRendering(triggerComment)
-      ? await renderMarkdown(octokits, triggerComment, repository)
-      : undefined;
-
   // Use the original title from the webhook payload if provided
   if (originalTitle !== undefined) {
     contextData.title = originalTitle;
@@ -691,7 +689,11 @@ export async function fetchGitHubData({
     reviewData,
     imageUrlMap,
     triggerDisplayName,
-    triggerCommentHTML,
+    requestText:
+      requestText &&
+      (await sanitizeTypedText(requestText, (text) =>
+        renderMarkdown(octokits, text, repository),
+      )),
   };
 }
 
@@ -716,7 +718,7 @@ async function renderMarkdown(
   } catch (error) {
     const status = (error as { status?: number }).status;
     console.warn(
-      `GitHub couldn't render a body or comment${status ? ` (HTTP ${status})` : ""}`,
+      `GitHub couldn't render a text${status ? ` (HTTP ${status})` : ""}`,
     );
     return undefined;
   }

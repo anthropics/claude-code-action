@@ -84,7 +84,7 @@ function promptUrl(attribute: string): string {
   );
 }
 
-export function decodeEntities(text: string): string {
+function decodeEntities(text: string): string {
   return text.replace(
     /&(#x[0-9a-f]+|#\d+|[a-z]+);/gi,
     (entity, name: string) => {
@@ -137,29 +137,6 @@ function codeSpan(code: string): string {
       (visible.startsWith(" ") && visible.endsWith(" ")));
   const pad = padded ? " " : "";
   return `${delimiter}${pad}${text}${pad}${delimiter}`;
-}
-
-/** The text of each code span and code block in GitHub's HTML. */
-export function displayedCode(html: string): string[] {
-  const codes: string[] = [];
-  let depth = 0;
-  new HTMLRewriter()
-    .on("pre, code", {
-      element(el) {
-        if (!el.canHaveContent) return;
-        if (depth++ === 0) codes.push("");
-        el.onEndTag(() => {
-          depth--;
-        });
-      },
-    })
-    .onDocument({
-      text(chunk) {
-        if (depth > 0) codes[codes.length - 1] += chunk.text;
-      },
-    })
-    .transform(html);
-  return codes.map(decodeEntities);
 }
 
 /** All the text in GitHub's HTML, without any marks for its structure. */

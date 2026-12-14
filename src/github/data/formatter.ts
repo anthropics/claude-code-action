@@ -12,7 +12,6 @@ import {
   stripInvisibleCharacters,
 } from "../utils/sanitizer";
 import { githubHtmlToText } from "../utils/html-to-text";
-import { sanitizeTypedText } from "../utils/typed-text";
 
 // Text for the prompt from what GitHub displays. Without GitHub's rendering,
 // the text is left out, because raw Markdown isn't what people see.
@@ -74,13 +73,11 @@ export function formatBody(
   return displayedText(body, bodyHTML, imageUrlMap);
 }
 
-// A body as its author typed it, without what GitHub doesn't display.
+// A body that sanitizeTypedText made from what its author typed.
 export function formatTypedBody(
-  body: string,
+  text: string,
   imageUrlMap: Map<string, string>,
-  bodyHTML?: string,
 ): string {
-  let text = sanitizeTypedText(body, bodyHTML);
   for (const [originalUrl, localPath] of imageUrlMap) {
     // The image's title can follow its URL, but is no longer in the text.
     const url = /^https?:\/\/[^\s"'<>]+\/user-attachments\/[^\s"'<>]+/.exec(

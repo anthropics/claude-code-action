@@ -1114,7 +1114,7 @@ describe("formatReviewComments", () => {
 });
 
 describe("formatTypedBody", () => {
-  test("points an image with a title to its downloaded file", () => {
+  test("points an image to its downloaded file, whatever its title was", () => {
     const url = "https://github.com/user-attachments/assets/a1b2";
     const map = new Map([
       [`${url} "Screenshot"`, "/tmp/a.png"],
@@ -1122,11 +1122,7 @@ describe("formatTypedBody", () => {
       [`https://github.com ${url}`, "/tmp/c.png"],
     ]);
     expect(
-      formatTypedBody(
-        `do not delete https://github.com/o/r ![shot](${url} "Screenshot")`,
-        map,
-        `<p>do not delete <img src="${url}" alt="shot" title="Screenshot"></p>`,
-      ),
+      formatTypedBody(`do not delete https://github.com/o/r ![](${url})`, map),
     ).toBe("do not delete https://github.com/o/r ![](/tmp/a.png)");
   });
 });
