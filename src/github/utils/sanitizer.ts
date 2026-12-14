@@ -6,6 +6,11 @@ export function stripInvisibleCharacters(content: string): string {
   );
   content = content.replace(/\u00AD/g, "");
   content = content.replace(/[\u202A-\u202E\u2066-\u2069]/g, "");
+  // Other characters that display as nothing, except U+FE0F, which emoji use.
+  content = content.replace(
+    /(?!\uFE0F)\p{Default_Ignorable_Code_Point}|[\uFFF9-\uFFFB]/gu,
+    "",
+  );
   return content;
 }
 

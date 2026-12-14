@@ -22,6 +22,7 @@ import type {
 } from "../types";
 import type { CommentWithImages } from "../utils/image-downloader";
 import { downloadCommentImages } from "../utils/image-downloader";
+import { retryWithBackoff } from "../../utils/retry";
 import {
   parseActorFilter,
   resolveActorName,
@@ -585,6 +586,13 @@ export async function fetchGitHubData({
   // Use the original body from the webhook payload if provided (TOCTOU protection).
   // The webhook payload captures the body at event time, before any attacker edits.
   if (originalBody !== undefined) {
+    // bodyHTML comes from the current body, which may differ from the body
+    // in the event.
+    if (!isSameText(contextData.body, originalBody ?? "")) {
+      contextData.bodyHTML = originalBody
+        ? await renderMarkdown(octokits, originalBody, repository)
+        : "";
+    }
     contextData.body = originalBody ?? "";
   }
 
@@ -654,6 +662,37 @@ export async function fetchGitHubData({
     imageUrlMap,
     triggerDisplayName,
   };
+}
+
+// Renders `text` as GitHub shows it in `repository`'s issues and pull requests.
+// Returns undefined if GitHub can't render it.
+async function renderMarkdown(
+  octokits: Octokits,
+  text: string,
+  repository: string,
+): Promise<string | undefined> {
+  try {
+    const response = await retryWithBackoff(
+      () =>
+        octokits.rest.markdown.render({
+          text,
+          mode: "gfm",
+          context: repository,
+        }),
+      { maxAttempts: 3, initialDelayMs: 500 },
+    );
+    return response.data;
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    console.warn(
+      `GitHub couldn't render a body${status ? ` (HTTP ${status})` : ""}`,
+    );
+    return undefined;
+  }
+}
+
+function isSameText(a: string, b: string): boolean {
+  return a.replaceAll("\r\n", "\n") === b.replaceAll("\r\n", "\n");
 }
 
 export type UserQueryResponse = {
