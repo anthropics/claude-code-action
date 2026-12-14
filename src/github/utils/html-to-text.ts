@@ -100,13 +100,16 @@ function decodeEntities(text: string): string {
   );
 }
 
-// A code block, with a fence longer than any run of backticks in the code.
-function fenced(code: string, language: string): string {
-  let longest = 2;
+function backtickFence(code: string, minimum: number): string {
+  let length = minimum;
   for (const run of code.match(/`+/g) ?? []) {
-    longest = Math.max(longest, run.length);
+    length = Math.max(length, run.length + 1);
   }
-  const fence = "`".repeat(longest + 1);
+  return "`".repeat(length);
+}
+
+function fenced(code: string, language: string): string {
+  const fence = backtickFence(code, 3);
   return `\n${fence}${language}\n${code}${fence}\n`;
 }
 
@@ -129,6 +132,7 @@ export function githubHtmlToText(
   };
   let skipping = 0;
   let inPre = 0;
+  let inInlineCode = false;
   let pendingText = "";
   // Text sent by email keeps its line breaks.
   let inEmail = 0;
@@ -260,10 +264,17 @@ export function githubHtmlToText(
         return;
       }
       case "code":
-        if (!inPre) {
-          write("`");
-          end(() => write("`"));
-        }
+        if (inPre || inInlineCode) return;
+        inInlineCode = true;
+        frames.push({ tag, text: "" });
+        end(() => {
+          inInlineCode = false;
+          const code = frames.pop()!.text;
+          const fence = backtickFence(code, 1);
+          // Keep a literal backtick at either edge separate from the delimiter.
+          const pad = code.startsWith("`") || code.endsWith("`") ? " " : "";
+          write(`${fence}${pad}${code}${pad}${fence}`);
+        });
         return;
       case "a": {
         const rawHref = el.getAttribute("href");
@@ -442,7 +453,7 @@ export function githubHtmlToText(
       if (line === openFence) openFence = undefined;
       continue;
     }
-    openFence = /^`{3,}/.exec(line)?.[0];
+    openFence = /^(`{3,})[^`]*$/.exec(line)?.[1];
     const trimmed = line.trimEnd();
     if (trimmed === "" && (lines.length === 0 || lines.at(-1) === "")) continue;
     lines.push(trimmed);

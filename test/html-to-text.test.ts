@@ -11,6 +11,21 @@ describe("githubHtmlToText", () => {
     ).toBe("See [the docs](https://example.com) and `Array<string>`, **now**.");
   });
 
+  it("keeps literal backticks inside inline code", () => {
+    expect(githubHtmlToText("<p><code>`</code> is the delimiter.</p>")).toBe(
+      "`` ` `` is the delimiter.",
+    );
+    expect(githubHtmlToText("<p>Use <code>a`b</code> here.</p>")).toBe(
+      "Use ``a`b`` here.",
+    );
+  });
+
+  it("does not mistake a long inline delimiter for a block fence", () => {
+    expect(
+      githubHtmlToText("<p><code>a``b</code></p><p>after   </p><p>end</p>"),
+    ).toBe("```a``b```\n\nafter\n\nend");
+  });
+
   it("turns a highlighted code block back into a fence", () => {
     const html =
       '<div class="highlight highlight-source-ts notranslate position-relative overflow-auto" dir="auto"><pre><span class="pl-k">const</span> <span class="pl-s1">o</span> <span class="pl-c1">=</span> <span class="pl-kos">{</span> <span class="pl-kos">[</span><span class="pl-s1">key</span><span class="pl-kos">]</span>: <span class="pl-s1">value</span> <span class="pl-kos">}</span><span class="pl-kos">;</span></pre></div>';
