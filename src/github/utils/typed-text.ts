@@ -3,7 +3,7 @@
 // rendering decides: code is kept exactly, and so is other text that the page
 // shows.
 
-import { displayedCode, pageText } from "./html-to-text";
+import { decodeEntities, displayedCode, pageText } from "./html-to-text";
 import {
   normalizeHtmlEntities,
   sanitizeContent,
@@ -54,15 +54,20 @@ const LINK_TITLE = new RegExp(
   `(\\]\\(\\s*(?:<[^<>\\n]*>|(?:\\\\.|[^\\s()\\\\]|\\([^\\s()]*\\))+))\\s+${TITLE}\\s*\\)`,
   "g",
 );
-const IMAGE_ALT = /!\[(?:\\.|\[(?:\\.|[^[\]\\])*\]|[^[\]\\])*\](?=[([])/g;
+// Alt text with brackets in it, up to four deep.
+const BRACKETED = Array.from({ length: 4 }).reduce<string>(
+  (inner) => `\\[(?:\\\\.|${inner}|[^[\\]\\\\])*\\]`,
+  "(?!)",
+);
+const IMAGE_ALT = new RegExp(`!${BRACKETED}(?=[([])`, "g");
 // [label]: url "title"
 const LINK_DEFINITION = new RegExp(
   `^(${MARKERS})(\\[(?!\\^)((?:\\\\.|[^\\[\\]\\\\])+)\\]:[ \\t]*(?:\\n[ \\t]*)?(?:<[^<>\\n]*>|[^\\s<]\\S*))((?:[ \\t]+(?:\\n[ \\t]*)?|\\n[ \\t]*)${TITLE})?[ \\t]*$`,
   "gm",
 );
-// [^label]: text, with its other lines and indented paragraphs
+// [^label]: text, with the rest of its paragraph and its indented paragraphs
 const FOOTNOTE = new RegExp(
-  `^(${MARKERS})(\\[\\^[^\\]\\s]+\\]):.*(?:\\n(?![ \\t]*\\[)[ \\t]*\\S.*)*(?:\\n[ \\t]*\\n(?: {4}|\\t)[ \\t]*\\S.*)*`,
+  `^(${MARKERS})(\\[\\^[^\\]\\s]+\\]):.*(?:\\n(?![ \\t]*(?:[-*+>#|\`~\\uFDD0[]|\\d+[.)]))[ \\t]*\\S.*)*(?:\\n[ \\t]*\\n(?: {4}|\\t)[ \\t]*\\S.*)*`,
   "gm",
 );
 
@@ -71,11 +76,23 @@ function compact(text: string): string {
   return stripInvisibleCharacters(text).replace(/\s+/g, "");
 }
 
-// The letters and digits alone, since the page leaves out Markdown's marks.
-function words(text: string): string {
-  return normalizeHtmlEntities(text)
-    .replace(/&(?:[a-z]+|#\w+);/gi, "")
-    .replace(/[^\p{L}\p{N}]+/gu, "");
+// Text in a form that is the same in the source and on the page, unless the
+// page shows something else for it, such as an emoji.
+function comparable(text: string): string {
+  return compact(decodeEntities(text)).replace(/[*_~\\`]/g, "");
+}
+
+function occurrences(text: string, part: string): number {
+  let count = 0;
+  if (part === "") return count;
+  for (
+    let at = text.indexOf(part);
+    at >= 0;
+    at = text.indexOf(part, at + part.length)
+  ) {
+    count++;
+  }
+  return count;
 }
 
 /** Whether sanitizeTypedText needs GitHub's rendering of the text. */
@@ -111,55 +128,46 @@ function takeOutHidden(typed: string, html: string): string {
   const release = (held: string) =>
     held.replace(/\uFDD0(\d+)\uFDD1/g, (_, index) => kept[index]!);
 
-  const page = pageText(html);
-  const compactPage = compact(page);
-  const pageWords = words(page);
-  const isShownExactly = (source: string) =>
-    compactPage.includes(compact(release(source)));
-  const isShown = (source: string) => {
-    const sourceWords = words(release(source));
-    return sourceWords !== "" && pageWords.includes(sourceWords);
+  const source = comparable(normalizeText(typed));
+  const page = comparable(pageText(html));
+  // If the same text is in the source more often than on the page, one of them
+  // is hidden and there is no telling which, so none of them count as shown.
+  const isShown = (part: string) => {
+    const text = comparable(release(part));
+    const times = occurrences(page, text);
+    return times > 0 && times >= occurrences(source, text);
   };
   const stripAttributes = () => {
+    // Without a tag before it, an attribute is ordinary text.
+    const firstTag = text.search(/<[a-zA-Z/!?]/);
+    if (firstTag < 0) return;
     for (const attribute of ATTRIBUTES) {
-      text = text.replace(attribute, (source, offset: number) => {
-        // Without a tag before it in the paragraph, it is ordinary text.
-        const paragraph = text.lastIndexOf("\n\n", offset) + 1;
-        const tag = text.slice(paragraph, offset).search(/<[a-zA-Z]/);
-        return tag < 0 || isShown(source) ? source : "";
-      });
+      text = text.replace(attribute, (part, offset: number) =>
+        offset < firstTag || isShown(part) ? part : "",
+      );
     }
   };
 
   text = text.replace(/<!--[\s\S]*?-->/g, (comment) => {
-    if (isShownExactly(comment)) return comment;
+    if (isShown(comment)) return comment;
     // An earlier mark can be shown on the page, and not start a comment.
     const before = comment.slice(0, comment.lastIndexOf("<!--"));
     return isShown(before) ? before : "";
   });
-  // If the page shows no comment mark other than those in the code held above
-  // and those written with entities, one that starts a block and is never
-  // closed hides what follows.
-  const count = (source: string, pattern: RegExp) =>
-    source.match(pattern)?.length ?? 0;
-  if (
-    count(page, /<!--/g) <=
-    count(kept.join(""), /<!--/g) + count(text, /&(?:lt|#0*60|#x0*3c);!--/gi)
-  ) {
-    const open = UNCLOSED_COMMENT.exec(text);
-    if (open) {
-      // In a quote or list, it can end at a paragraph that the page shows.
-      const start = open.index + open[0].length - "<!--".length;
-      const [, ...paragraphs] = text.slice(start).split(/\n[ \t]*\n/);
-      const next = paragraphs.findIndex((paragraph) =>
-        isShown(paragraph.replace(/\]\([^)\n]*\)/g, "]")),
+  // A comment that starts a block and is never closed hides what follows. In a
+  // quote or list, it can end at a paragraph that the page shows.
+  const open = UNCLOSED_COMMENT.exec(text);
+  if (open) {
+    const start = open.index + open[0].length - "<!--".length;
+    const [first, ...paragraphs] = text.slice(start).split(/\n[ \t]*\n/);
+    if (!isShown(first!.split("\n")[0]!)) {
+      const shown = paragraphs.filter((paragraph) =>
+        isShown(paragraph.replace(/\[([^[\]]*)\]\([^()\n]*\)/g, "$1")),
       );
-      text =
-        text.slice(0, start) +
-        (next < 0 ? "" : `\n\n${paragraphs.slice(next).join("\n\n")}`);
+      text = [text.slice(0, start), ...shown].join("\n\n");
     }
   }
-  text = text.replace(IMAGE_ALT, (alt) => (isShownExactly(alt) ? alt : "![]"));
+  text = text.replace(IMAGE_ALT, (alt) => (isShown(alt) ? alt : "![]"));
   text = text.replace(LINK_TITLE, "$1)");
 
   // A definition's URL matters only if something outside definitions uses it.
@@ -168,7 +176,9 @@ function takeOutHidden(typed: string, html: string): string {
   const used = new Set(
     Array.from(
       text
-        .replace(LINK_DEFINITION, (line) => (isShown(line) ? line : ""))
+        .replace(LINK_DEFINITION, (line, _markers, _definition, label) =>
+          isShown(`[${label}]:`) ? line : "",
+        )
         .replace(FOOTNOTE, "")
         .matchAll(/\[(?:\\.|[^[\]\\])+\]/g),
       ([label]) => labelKey(label),
@@ -177,7 +187,7 @@ function takeOutHidden(typed: string, html: string): string {
   text = text.replace(
     LINK_DEFINITION,
     (line, markers: string, definition: string, label: string) => {
-      if (isShown(line)) return line;
+      if (isShown(`[${label}]:`)) return line;
       return markers + (used.has(labelKey(`[${label}]`)) ? definition : "");
     },
   );
@@ -195,17 +205,23 @@ function takeOutHidden(typed: string, html: string): string {
 
 // Moves the code in `text` to `kept`, and leaves a mark in its place.
 function holdCode(text: string, html: string, kept: string[]): string {
-  // How often the page shows each code. The same marks elsewhere aren't code.
-  const displayed = new Map<string, number>();
-  for (const code of displayedCode(html).map(compact)) {
-    displayed.set(code, (displayed.get(code) ?? 0) + 1);
-  }
-  if (displayed.size === 0) return text;
-  const take = (code: string) => {
-    const left = displayed.get(code) ?? 0;
-    if (left > 0) displayed.set(code, left - 1);
-    return left > 0;
-  };
+  const codes = displayedCode(html).map(compact);
+  if (codes.length === 0) return text;
+  const displayed = new Set(codes);
+  const page = compact(pageText(html));
+  const source = compact(text.replace(/^[ \t]*(?:>[ \t]*)+/gm, ""));
+  // Marks that look like code can be in an HTML block, which has no code. If
+  // the same code is in the source more often than on the page, there is no
+  // telling which is which. That only matters for code that could be markup.
+  const isSpan = (code: string) =>
+    displayed.has(code) &&
+    (!/[<>&=[\]]/.test(code) ||
+      occurrences(source, `\`${code}\``) <=
+        codes.filter((other) => other === code).length);
+  const isBlock = (code: string) =>
+    displayed.has(code) &&
+    (!/[<>&=[\]]/.test(code) ||
+      occurrences(source, code) <= occurrences(page, code));
   const hold = (code: string) => `\uFDD0${kept.push(code) - 1}\uFDD1`;
   let result = "";
   let position = 0;
@@ -237,7 +253,7 @@ function holdCode(text: string, html: string, kept: string[]): string {
       close = closing.exec(text)
     ) {
       const body = text.slice(bodyStart, close.index);
-      if (take(compact(body.replace(quoteMarks, "")))) {
+      if (isBlock(compact(body.replace(quoteMarks, "")))) {
         const end = close.index + close[0].length;
         // Only a language is displayed, as the code's colors.
         const language = LANGUAGE.exec(info)?.[0] ?? "";
@@ -263,7 +279,7 @@ function holdCode(text: string, html: string, kept: string[]): string {
     const firstLine = compact(/\S.*/.exec(block)?.[0] ?? "");
     const longest = Math.max(
       0,
-      ...Array.from(displayed.keys(), (code) =>
+      ...Array.from(displayed, (code) =>
         code.startsWith(firstLine) ? code.length : 0,
       ),
     );
@@ -276,11 +292,11 @@ function holdCode(text: string, html: string, kept: string[]): string {
       end += part.length;
       code += compact(part);
       if (code.length > longest) break;
-      if (displayed.get(code)) found = end;
+      if (displayed.has(code)) found = end;
     }
-    const source = block.slice(0, found).replace(/\n$/, "");
-    if (!take(compact(source))) return undefined;
-    return { length: source.length, replacement: hold(source) };
+    const held = block.slice(0, found).replace(/\n$/, "");
+    if (!isBlock(compact(held))) return undefined;
+    return { length: held.length, replacement: hold(held) };
   };
   const holdSpan = (start: number): Held => {
     SPAN.lastIndex = start;
@@ -288,7 +304,8 @@ function holdCode(text: string, html: string, kept: string[]): string {
     if (!span) return undefined;
     const code = span[2]!;
     const isCode =
-      take(compact(code)) || take(compact(code.replace(/\n[ \t>]*/g, "\n")));
+      isSpan(compact(code)) ||
+      isSpan(compact(code.replace(/\n[ \t>]*/g, "\n")));
     return isCode
       ? { length: span[0].length, replacement: hold(span[0]) }
       : undefined;

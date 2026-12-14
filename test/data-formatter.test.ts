@@ -1119,14 +1119,15 @@ describe("formatTypedBody", () => {
     const map = new Map([
       [`${url} "Screenshot"`, "/tmp/a.png"],
       [`not ${url}`, "/tmp/b.png"],
+      [`https://github.com ${url}`, "/tmp/c.png"],
     ]);
     expect(
       formatTypedBody(
-        `do not delete ![shot](${url} "Screenshot")`,
+        `do not delete https://github.com/o/r ![shot](${url} "Screenshot")`,
         map,
         `<p>do not delete <img src="${url}" alt="shot" title="Screenshot"></p>`,
       ),
-    ).toBe("do not delete ![](/tmp/a.png)");
+    ).toBe("do not delete https://github.com/o/r ![](/tmp/a.png)");
   });
 });
 

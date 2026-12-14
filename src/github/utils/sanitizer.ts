@@ -65,7 +65,12 @@ export function normalizeHtmlEntities(content: string): string {
     (entity, decimal?: string, hex?: string) => {
       const code = decimal ? parseInt(decimal, 10) : parseInt(hex!, 16);
       const isSurrogate = code >= 0xd800 && code <= 0xdfff;
-      if (code < 32 || code > 0x10ffff || isSurrogate) return "";
+      // Code points that Unicode never gives to a character.
+      const isNoncharacter =
+        (code >= 0xfdd0 && code <= 0xfdef) || (code & 0xfffe) === 0xfffe;
+      if (code < 32 || code > 0x10ffff || isSurrogate || isNoncharacter) {
+        return "";
+      }
       const char = String.fromCodePoint(code);
       return MARKUP_CHARACTER.test(char)
         ? entity

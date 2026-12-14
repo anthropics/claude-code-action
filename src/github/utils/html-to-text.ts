@@ -84,7 +84,7 @@ function promptUrl(attribute: string): string {
   );
 }
 
-function decodeEntities(text: string): string {
+export function decodeEntities(text: string): string {
   return text.replace(
     /&(#x[0-9a-f]+|#\d+|[a-z]+);/gi,
     (entity, name: string) => {

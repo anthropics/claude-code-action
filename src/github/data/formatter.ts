@@ -82,9 +82,11 @@ export function formatTypedBody(
 ): string {
   let text = sanitizeTypedText(body, bodyHTML);
   for (const [originalUrl, localPath] of imageUrlMap) {
-    // The key can have the image's title too, which is no longer in the text.
-    const url = /https?:\/\/[^\s"'<>]+/.exec(originalUrl)?.[0];
-    if (url) text = text.replaceAll(url, localPath);
+    // The image's title can follow its URL, but is no longer in the text.
+    const url = /^https?:\/\/[^\s"'<>]+\/user-attachments\/[^\s"'<>]+/.exec(
+      originalUrl,
+    );
+    text = text.replaceAll(url ? url[0] : originalUrl, localPath);
   }
   return text;
 }

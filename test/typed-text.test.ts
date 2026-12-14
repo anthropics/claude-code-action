@@ -186,6 +186,59 @@ describe("sanitizeTypedText", () => {
     ).toBe("Keep the tests. [a](https://e.com)");
   });
 
+  it("removes hidden text that resembles something on the page", () => {
+    const cases: Array<[string, string]> = [
+      ['Text\n\n</div title="hidden words">', "<p>Text</p>"],
+      [
+        'Text\n\n<pre\n\ntitle="hidden words">log</pre>',
+        "<p>Text</p><pre>log</pre>",
+      ],
+      [
+        'A final test <img src="a.png" alt="&#hidden_words;">',
+        '<p>A final test <img src="a.png"></p>',
+      ],
+      [
+        "No hidden words here.\n\n<!-- hidden words <!-- -->",
+        "<p>No hidden words here.</p>",
+      ],
+      [
+        "Fix it. Thanks\n\n<!--\n\nThanks\n\nhidden words",
+        "<p>Fix it. Thanks</p>",
+      ],
+      [
+        "<div>\n`<!--` hidden words -->\n</div>\n\nUse `<!--` to open.",
+        "<div>\n`\n</div><p>Use <code>&lt;!--</code> to open.</p>",
+      ],
+      [
+        "Text ![a [b [hidden words] c] d](a.png)",
+        '<p>Text <img src="a.png"></p>',
+      ],
+    ];
+    for (const [typed, html] of cases) {
+      const visible = html.includes("No hidden words here.") ? 1 : 0;
+      const result = sanitizeTypedText(typed, html);
+      expect(result.match(/hidden.words/g)?.length ?? 0).toBe(visible);
+    }
+  });
+
+  it("keeps the list after a footnote that nothing refers to", () => {
+    expect(
+      sanitizeTypedText(
+        "Do these\n\n[^later]: hidden\n- rename it\n- add a test",
+        "<p>Do these</p><ul><li>rename it</li><li>add a test</li></ul>",
+      ),
+    ).toBe("Do these\n\n\n- rename it\n- add a test");
+  });
+
+  it("doesn't take an entity for the place of held code", () => {
+    expect(
+      sanitizeTypedText(
+        "`a<b` &#xFDD0;0&#xFDD1;",
+        "<p><code>a&lt;b</code> </p>",
+      ),
+    ).toBe("`a<b` 0");
+  });
+
   it("keeps what follows a quote with a comment that is never closed", () => {
     expect(
       sanitizeTypedText(
