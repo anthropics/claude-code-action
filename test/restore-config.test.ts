@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "child_process";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -487,6 +488,86 @@ describe("restoreConfigFromBase", () => {
     ).toEqual([".claude/settings.json", "CLAUDE.md"]);
   });
 
+  describe("when a checkout fails", () => {
+    function commitToMain(files: Record<string, string>): void {
+      git(["checkout", "main"]);
+      for (const [path, contents] of Object.entries(files)) {
+        writeRepoFile(path, contents);
+      }
+      git(["add", "--", ...Object.keys(files)]);
+      git(["commit", "-m", "base files"]);
+      git(["push", "origin", "main"]);
+      git(["checkout", "-f", "-B", "pr"]);
+    }
+
+    test("stops if a required filter that the PR drops fails", () => {
+      commitToMain({
+        ".gitattributes": ".claude/hooks/** filter=need\n",
+        ".claude/hooks/a.sh": "exit 2\n",
+      });
+      writeRepoFile(".gitattributes", "# none\n");
+      git(["commit", "-am", "pr drops the filter"]);
+      git(["config", "filter.need.smudge", "false"]);
+      git(["config", "filter.need.required", "true"]);
+
+      expect(() => restoreConfigFromBase("main")).toThrow(
+        "Could not restore Claude's config from main",
+      );
+
+      expect(existsRepoFile("CLAUDE.md")).toBe(false);
+      expect(readRepoFile(".gitattributes")).toBe("# none\n");
+      expect(git(["diff", "--cached", "--name-only"])).toBe("");
+    });
+
+    test("stops if git can't write its index", () => {
+      writeRepoFile(".git/index.lock", "");
+
+      expect(() => restoreConfigFromBase("main")).toThrow(
+        "Could not restore Claude's config from main",
+      );
+    });
+
+    test("stops even if the PR's attributes call the files LFS files", () => {
+      // Git stops at .env, before it has the base branch's .gitattributes.
+      commitToMain({
+        ".claude/.env": "base\n",
+        ".claude/.gitattributes": ".env filter=need\n",
+      });
+      writeRepoFile(".claude/.gitattributes", "* filter=lfs\n");
+      git(["commit", "-am", "pr attributes"]);
+      git(["config", "filter.need.smudge", "false"]);
+      git(["config", "filter.need.required", "true"]);
+
+      expect(() => restoreConfigFromBase("main")).toThrow(
+        "Could not restore Claude's config from main",
+      );
+    });
+
+    test("goes on if only a post-checkout hook fails", () => {
+      const hook = ".git/hooks/post-checkout";
+      writeRepoFile(hook, "#!/bin/sh\nexit 1\n");
+      chmodSync(join(repoDir, hook), 0o755);
+
+      restoreConfigFromBase("main");
+
+      expect(readRepoFile("CLAUDE.md")).toBe("base claude instructions\n");
+      expect(readRepoFile(".claude/settings.json")).toBe(
+        `${JSON.stringify({ source: "base" })}\n`,
+      );
+    });
+
+    test("goes on without what a sparse checkout leaves out", () => {
+      git(["checkout", "-f", "-B", "pr", "main"]);
+      git(["sparse-checkout", "set", "src"]);
+      expect(existsRepoFile(".claude")).toBe(false);
+
+      restoreConfigFromBase("main");
+
+      expect(existsRepoFile(".claude")).toBe(false);
+      expect(readRepoFile("CLAUDE.md")).toBe("base claude instructions\n");
+    });
+  });
+
   describe("with .gitattributes", () => {
     const HOOK = ".claude/hooks/check.sh";
     const SCRIPT = "#!/bin/sh\n# $Id$\nexit 2\n";
@@ -618,7 +699,6 @@ describe("restoreConfigFromBase", () => {
       test.each([
         [".gitattributes", "# none\n"],
         [".gitattributes", ".claude/*.md filter=other\n"],
-        [".claude/.gitattributes", "*.md -filter\n"],
       ])("stops if the PR drops it in %s: %j", (path, attributes) => {
         setupFilter();
         commitAttributes(path, attributes);
@@ -640,11 +720,216 @@ describe("restoreConfigFromBase", () => {
         git(["commit", "-m", "pr moves the filter"]);
 
         expect(() => restoreConfigFromBase("main")).toThrow(
-          "Use the same filters for these files as main",
+          "is in git's index but not on disk",
         );
 
         expect(existsRepoFile(SECRET)).toBe(false);
       });
+
+      describe("with attributes that are only in the index", () => {
+        const NESTED = ".claude/skills/x/secret.md";
+
+        function setupNested(attributes: string): void {
+          setupBase({
+            [HOOK]: SCRIPT,
+            ".gitattributes": attributes,
+            [NESTED]: "plain text\n",
+          });
+        }
+
+        function commitNested(files: Record<string, string>): void {
+          for (const [path, contents] of Object.entries(files)) {
+            commitAttributes(path, contents);
+          }
+        }
+
+        test.each([
+          [
+            "two files",
+            "*.md filter=rot\n",
+            {
+              ".claude/skills/.gitattributes": "*.md -filter\n",
+              ".claude/skills/x/.gitattributes": "*.md filter=rot\n",
+            },
+          ],
+          [
+            "macros",
+            "[attr]m1 filter=rot\n[attr]m2 filter=rot\n*.md m1 m2\n",
+            {
+              ".claude/.gitattributes": "*.md -m1\n",
+              ".claude/skills/.gitattributes": "*.md -m2\n",
+              ".claude/skills/x/.gitattributes": "*.md filter=rot\n",
+            },
+          ],
+          [
+            "one file that drops the filter",
+            "*.md filter=rot\n",
+            { ".claude/.gitattributes": "*.md -filter\n" },
+          ],
+          [
+            "one file that sets no filter",
+            "*.md filter=rot\n",
+            { ".claude/skills/x/.gitattributes": "*.txt text\n" },
+          ],
+        ])("stops for %s at or above the file", (_, base, files) => {
+          setupNested(base);
+          commitNested(files);
+
+          expect(() => restoreConfigFromBase("main")).toThrow(
+            "is in git's index but not on disk",
+          );
+
+          expect(existsRepoFile(NESTED)).toBe(false);
+          expect(git(["diff", "--cached", "--name-only"])).toBe("");
+        });
+
+        test("stops for one above the working directory", () => {
+          setupBase({
+            [HOOK]: SCRIPT,
+            ".gitattributes": "*.md filter=rot\n",
+            [`app/${NESTED}`]: "plain text\n",
+          });
+          rmSync(join(repoDir, ".gitattributes"));
+          process.chdir(join(repoDir, "app"));
+
+          expect(() => restoreConfigFromBase("main")).toThrow(
+            "is in git's index but not on disk",
+          );
+
+          expect(existsRepoFile(`app/${NESTED}`)).toBe(false);
+        });
+
+        test("goes on if they are in other folders", () => {
+          setupNested("*.md filter=rot\n");
+          // Different content, so that git add has to store the restored file.
+          writeRepoFile(NESTED, "pr text\n");
+          git(["commit", "-am", "pr changes the file"]);
+          commitNested({
+            ".claude/agents/.gitattributes": "* text\n",
+            ".claude/skills/x/sub/.gitattributes": "* text\n",
+            ".claude/skills/xy/.gitattributes": "* text\n",
+            "src/.gitattributes": "* text\n",
+          });
+          rmSync(join(repoDir, "src/.gitattributes"));
+
+          restoreConfigFromBase("main");
+          git(["add", ".claude/skills"]);
+
+          expect(readRepoFile(NESTED)).toBe("plain text\n");
+          expect(git(["show", `:${NESTED}`])).toBe("cynva grkg\n");
+        });
+
+        test.each(["", "/sub"])(
+          "goes on if the PR has a folder in place of the file, with one in it%s",
+          (sub) => {
+            setupNested("*.md filter=rot\n");
+            git(["rm", NESTED]);
+            commitAttributes(`${NESTED}${sub}/.gitattributes`, "* text\n");
+
+            restoreConfigFromBase("main");
+
+            expect(readRepoFile(NESTED)).toBe("plain text\n");
+          },
+        );
+
+        test("stops for one that the base branch has since deleted", () => {
+          setupBase({
+            [HOOK]: SCRIPT,
+            ".gitattributes": "*.md filter=rot\n",
+            ".claude/.gitattributes": "*.sh text\n",
+            [NESTED]: "plain text\n",
+          });
+          git(["checkout", "main"]);
+          git(["rm", ".claude/.gitattributes"]);
+          git(["commit", "-m", "delete attributes"]);
+          git(["push", "origin", "main"]);
+          git(["checkout", "pr"]);
+
+          expect(() => restoreConfigFromBase("main")).toThrow(
+            "updating the pull request if its base branch no longer has it",
+          );
+        });
+
+        test("goes on if they are beside the working directory", () => {
+          setupBase({
+            [HOOK]: SCRIPT,
+            ".gitattributes": "*.md filter=rot\n",
+            [`app/${NESTED}`]: "plain text\n",
+            "lib/.gitattributes": "* text\n",
+          });
+          rmSync(join(repoDir, "lib/.gitattributes"));
+          process.chdir(join(repoDir, "app"));
+
+          restoreConfigFromBase("main");
+
+          expect(readRepoFile(`app/${NESTED}`)).toBe("plain text\n");
+        });
+
+        test("goes on if the base branch has the same files", () => {
+          setupBase({
+            [HOOK]: SCRIPT,
+            ".claude/skills/x/.gitattributes": "*.md filter=rot\n",
+            [NESTED]: "plain text\n",
+          });
+
+          restoreConfigFromBase("main");
+
+          expect(readRepoFile(NESTED)).toBe("plain text\n");
+        });
+
+        test("goes on if no filter changed a file", () => {
+          setupNested("# none\n");
+          commitNested({
+            ".claude/skills/.gitattributes": "*.md -filter\n",
+            ".claude/skills/x/.gitattributes": "*.md filter=rot\n",
+          });
+
+          restoreConfigFromBase("main");
+
+          expect(readRepoFile(NESTED)).toBe("plain text\n");
+        });
+      });
+
+      describe.each(["set", "unset", "unspecified"])(
+        "with a filter named %s",
+        (name) => {
+          beforeEach(() => {
+            git(["config", `filter.${name}.smudge`, "tr n-za-m a-z"]);
+            git(["config", `filter.${name}.clean`, "tr a-z n-za-m"]);
+          });
+
+          test.each([
+            `.claude/*.md filter=${name}\n# changed\n`,
+            "# none\n",
+            ".claude/*.md filter\n",
+            ".claude/*.md -filter\n",
+          ])("stops if the base branch uses it and the PR has %j", (pr) => {
+            setupFilter(name);
+            commitAttributes(".gitattributes", pr);
+
+            expect(() => restoreConfigFromBase("main")).toThrow(
+              `main uses a filter named "${name}"`,
+            );
+
+            expect(existsRepoFile(SECRET)).toBe(false);
+          });
+
+          test.each(["filter", "-filter", "!filter"])(
+            "goes on if the base branch has %s",
+            (attribute) => {
+              setupBase({
+                [HOOK]: SCRIPT,
+                ".gitattributes": `.claude/*.md ${attribute} text eol=crlf\n`,
+                [SECRET]: "plain text\n",
+              });
+
+              restoreConfigFromBase("main");
+
+              expect(readRepoFile(SECRET)).toBe("plain text\r\n");
+            },
+          );
+        },
+      );
 
       test("leaves nothing behind if another step fails", () => {
         setupFilter();
@@ -683,6 +968,121 @@ describe("restoreConfigFromBase", () => {
         restoreConfigFromBase("main");
 
         expect(readRepoFile(SECRET)).toBe("plain text\r\n");
+      });
+
+      test.each(["true", "false"])(
+        "looks only at what the filter changes with core.autocrlf=%s",
+        (autocrlf) => {
+          const eol = autocrlf === "true" ? "\r\n" : "\n";
+          git(["config", "filter.same.smudge", "sed s/x/x/"]);
+          setupFilter("same");
+          commitAttributes(".gitattributes", "# none\n");
+          git(["config", "core.autocrlf", autocrlf]);
+
+          restoreConfigFromBase("main");
+          expect(readRepoFile(SECRET)).toBe(`plain text${eol}`);
+
+          git(["config", "filter.same.smudge", "tr a-z A-Z"]);
+          expect(() => restoreConfigFromBase("main")).toThrow(
+            "Use the same filters for these files as main",
+          );
+          expect(existsRepoFile(SECRET)).toBe(false);
+        },
+      );
+
+      test("stops for a filter whose name isn't UTF-8", () => {
+        writeRepoFile(".git/extra", "");
+        const name = Buffer.from("r\xe9t", "latin1");
+        writeFileSync(
+          join(repoDir, ".git/extra"),
+          Buffer.concat([
+            Buffer.from('[filter "'),
+            name,
+            Buffer.from('"]\n\tsmudge = tr n-za-m a-z\n\tclean = cat\n'),
+          ]),
+        );
+        git(["config", "include.path", "extra"]);
+        git(["checkout", "main"]);
+        writeRepoFile(SECRET, "cynva grkg\n");
+        writeFileSync(
+          join(repoDir, ".gitattributes"),
+          Buffer.concat([
+            Buffer.from(".claude/*.md filter="),
+            name,
+            Buffer.from("\n"),
+          ]),
+        );
+        git(["add", SECRET, ".gitattributes"]);
+        git(["commit", "-m", "base filter"]);
+        git(["push", "origin", "main"]);
+        git(["checkout", "-f", "-B", "pr"]);
+        commitAttributes(".gitattributes", "# none\n");
+
+        expect(() => restoreConfigFromBase("main")).toThrow(
+          "Use the same filters for these files as main",
+        );
+        expect(existsRepoFile(SECRET)).toBe(false);
+      });
+
+      test("stops for a filter whose name has = only if it's configured", () => {
+        setupFilter("a=b text eol=crlf");
+        commitAttributes(".gitattributes", "# none\n");
+
+        restoreConfigFromBase("main");
+        expect(readRepoFile(SECRET)).toBe("plain text\r\n");
+
+        git(["config", "filter.a=b.smudge", "tr a-z A-Z"]);
+        expect(() => restoreConfigFromBase("main")).toThrow(
+          "Use the same filters for these files as main",
+        );
+      });
+
+      test("goes on if only git's own conversions change a file", () => {
+        git(["config", "filter.same.smudge", "sed s/x/x/"]);
+        git(["config", "filter.same.required", "true"]);
+        git(["config", "filter.same.clean", "cat"]);
+        setupBase({
+          [HOOK]: SCRIPT,
+          ".gitattributes": `${HOOK} filter=same ident text eol=crlf\n`,
+        });
+        commitAttributes(".gitattributes", "# none\n");
+
+        restoreConfigFromBase("main");
+
+        expect(readRepoFile(HOOK)).toMatch(/\$Id: [0-9a-f]+ \$\r\n/);
+      });
+
+      test("stops in a subdirectory, also with attributes there", () => {
+        const secret = `app/${SECRET}`;
+        setupBase({
+          [HOOK]: SCRIPT,
+          "app/.gitattributes": ".claude/*.md filter=rot text eol=crlf\n",
+          [secret]: "plain text\n",
+          "app/.claude/settings.json": "{}\n",
+        });
+        commitAttributes("app/.gitattributes", "# none\n");
+        process.chdir(join(repoDir, "app"));
+
+        expect(() => restoreConfigFromBase("main")).toThrow(
+          "Use the same filters for these files as main",
+        );
+
+        expect(existsRepoFile(secret)).toBe(false);
+      });
+
+      test("goes on in a subdirectory if the filter changes nothing", () => {
+        git(["config", "filter.same.smudge", "sed s/x/x/"]);
+        setupBase({
+          [HOOK]: SCRIPT,
+          "app/.gitattributes": ".claude/*.md filter=same text eol=crlf\n",
+          [`app/${SECRET}`]: "plain text\n",
+        });
+        commitAttributes("app/.gitattributes", "# none\n");
+        process.chdir(join(repoDir, "app"));
+
+        restoreConfigFromBase("main");
+
+        expect(readRepoFile(`app/${SECRET}`)).toBe("plain text\r\n");
       });
 
       test("goes on if only line endings differ", () => {
