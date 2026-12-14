@@ -7,6 +7,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -212,6 +213,45 @@ function snapshotSensitivePath(
 
   for (const entry of excluded) {
     recordPlaceholder(entry.src, entry.dest);
+  }
+}
+
+/** File systems can ignore case. */
+const isPackageJson = (name: Buffer): boolean =>
+  /^package\.json$/i.test(name.toString().normalize("NFKC"));
+
+/**
+ * The path for a review copy. A package.json gets another name, so that npm doesn't take
+ * it for one of this repository's packages. Nothing that is there already is replaced,
+ * unless it's the same.
+ */
+export function reviewCopyPath(path: Buffer, content?: Buffer): Buffer {
+  const add = () => {
+    path = Buffer.concat([path, Buffer.from(".txt")]);
+  };
+  if (isPackageJson(path.subarray(path.lastIndexOf("/") + 1))) add();
+  for (;;) {
+    const stats = lstatSync(path, { throwIfNoEntry: false });
+    if (
+      !stats ||
+      (content && stats.isFile() && readFileSync(path).equals(content))
+    ) {
+      return path;
+    }
+    add();
+  }
+}
+
+/** Gives the review copies in a directory that need another name that name. */
+function renamePackageJsonCopies(dir: Buffer): void {
+  for (const name of readdirSync(dir, { encoding: "buffer" })) {
+    let path: Buffer = Buffer.concat([dir, Buffer.from("/"), name]);
+    if (isPackageJson(name)) {
+      const from = path;
+      path = reviewCopyPath(from);
+      renameSync(from, path);
+    }
+    if (lstatSync(path).isDirectory()) renamePackageJsonCopies(path);
   }
 }
 
@@ -693,6 +733,7 @@ export function restoreConfigFromBase(baseBranch: string): string[] {
     }
   }
   if (existsSync(".claude-pr")) {
+    renamePackageJsonCopies(Buffer.from(".claude-pr"));
     console.log(
       "Preserved PR's sensitive paths -> .claude-pr/ for review agents (not executed)",
     );

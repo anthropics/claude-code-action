@@ -50,6 +50,7 @@ import {
   snapshotSessionFiles,
   tokenFileDenyRules,
 } from "../github/operations/session-guard";
+import { refuseGitProgramsInCheckout } from "../github/operations/git-programs";
 import { chooseConfigBranch } from "../github/operations/config-branch";
 import {
   fetchBranch,
@@ -358,13 +359,21 @@ async function run() {
             context,
             octokit,
             githubToken,
-            skipLfsDownloads: hooksOff,
+            isUntrustedPr: hooksOff,
           })
         : await prepareAgentMode({ context, octokit, githubToken });
 
     commentId = prepareResult.commentId;
     claudeBranch = prepareResult.branchInfo.claudeBranch;
     baseBranch = prepareResult.branchInfo.baseBranch;
+    // Tag mode sets claudeBranch only when it branched from the base instead of
+    // checking out the PR's head, as for a closed or merged PR.
+    const checkedOutPrHead = modeName !== "tag" || !claudeBranch;
+    const isUntrustedCheckout =
+      checkedOutPrHead && untrustedPrDisallowedTools.length > 0;
+    // Tag mode does this before the checkout too, which can then add files that git's
+    // config names.
+    if (isUntrustedCheckout) refuseGitProgramsInCheckout();
     prepareCompleted = true;
 
     // Phase 2: Install Claude Code CLI
@@ -382,11 +391,6 @@ async function run() {
 
     validateEnvironmentVariables();
 
-    // Tag mode sets claudeBranch only when it branched from the base instead of
-    // checking out the PR's head, as for a closed or merged PR.
-    const checkedOutPrHead = modeName !== "tag" || !claudeBranch;
-    const isUntrustedCheckout =
-      checkedOutPrHead && untrustedPrDisallowedTools.length > 0;
     let restoredToolConfig: string[] = [];
     let configPathDenyRules: string[] = [];
 

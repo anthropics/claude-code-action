@@ -186,7 +186,7 @@ describe("in a shallow checkout of the default branch", () => {
 
   const checkOutPullRequest = (
     isCrossRepository: boolean,
-    skipLfsDownloads = false,
+    isUntrustedPr = false,
   ) =>
     setupBranch(
       {} as any,
@@ -202,7 +202,7 @@ describe("in a shallow checkout of the default branch", () => {
       } as any,
       mockPullRequestCommentContext,
       undefined,
-      skipLfsDownloads,
+      isUntrustedPr,
     );
 
   test("setupBranch says whether it checked out a fork", async () => {
@@ -216,7 +216,11 @@ describe("in a shallow checkout of the default branch", () => {
       const before = process.env.GIT_LFS_SKIP_SMUDGE;
       delete process.env.GIT_LFS_SKIP_SMUDGE;
       try {
-        git(".", "config", "filter.show.smudge", 'echo "$GIT_LFS_SKIP_SMUDGE"');
+        const script = join(dir, "show");
+        writeFileSync(script, '#!/bin/sh\necho "$GIT_LFS_SKIP_SMUDGE"\n', {
+          mode: 0o755,
+        });
+        git(".", "config", "filter.show.smudge", script);
         writeFileSync(".git/info/attributes", "change.txt filter=show\n");
         await checkOutPullRequest(true, skip);
         expect(readFileSync("change.txt", "utf8").trim()).toBe(skip ? "1" : "");
@@ -226,6 +230,16 @@ describe("in a shallow checkout of the default branch", () => {
       }
     },
   );
+
+  test("setupBranch checks git's programs before an untrusted checkout", async () => {
+    git(".", "config", "filter.x.smudge", "./filter");
+    const before = git(".", "rev-parse", "HEAD");
+    await expect(checkOutPullRequest(true, true)).rejects.toThrow(
+      "(filter.x.smudge)",
+    );
+    expect(git(".", "rev-parse", "HEAD")).toBe(before);
+    expect((await checkOutPullRequest(true)).isFork).toBe(true);
+  });
 
   test("the base can still be compared after restoring from another branch", async () => {
     await checkOutPullRequest(true);
