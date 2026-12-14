@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "os";
 import { join } from "path";
 import { checkAndCommitOrDeleteBranch } from "../src/github/operations/branch-cleanup";
+import { recordLfsConfig } from "../src/github/operations/lfs-config";
 
 // Git LFS is replaced with a script that records uploads, so these only test whether
 // the action starts one.
@@ -58,12 +59,12 @@ afterEach(() => {
 /** Starts a branch, lets a session change it, and reports what cleanup uploads. */
 async function cleanUp({
   before,
+  earlierStep = () => {},
   session = () => {},
-  start,
 }: {
   before?: string;
+  earlierStep?: () => void;
   session?: () => void;
-  start?: string | null;
 }) {
   if (before !== undefined) writeFileSync(".lfsconfig", before);
   writeFileSync("a.txt", "a\n");
@@ -71,17 +72,18 @@ async function cleanUp({
   git("commit", "-qm", "base");
   git("push", "-q", "origin", BRANCH);
   const sha = git("rev-parse", "HEAD");
+  earlierStep();
+  recordLfsConfig();
   writeFileSync("a.bin", "from the session\n");
   session();
 
-  const merge_base_commit = start === null ? undefined : { sha: start ?? sha };
   const result = await checkAndCommitOrDeleteBranch(
     {
       rest: {
         repos: {
           getBranch: async () => ({ data: {} }),
           compareCommitsWithBasehead: async () => ({
-            data: { total_commits: 0, merge_base_commit },
+            data: { total_commits: 0 },
           }),
         },
       },
@@ -121,7 +123,6 @@ test("uploads when only line endings differ, as after a checkout on Windows", as
 test.each([
   ["adds", undefined, () => writeFileSync(".lfsconfig", CHANGED)],
   ["changes", TRUSTED, () => writeFileSync(".lfsconfig", CHANGED)],
-  ["deletes", TRUSTED, () => rmSync(".lfsconfig")],
   [
     "adds an ignored",
     undefined,
@@ -153,9 +154,23 @@ test.each([
   expect(await cleanUp({ before, session })).toEqual(STOPPED);
 });
 
-test.each([null, "1".repeat(40)])(
-  "stops when the start of the branch isn't known (%p)",
-  async (start) => {
-    expect(await cleanUp({ start })).toEqual(STOPPED);
-  },
-);
+test("uploads when an earlier step changed .lfsconfig", async () => {
+  const earlierStep = () => writeFileSync(".lfsconfig", CHANGED);
+  expect(await cleanUp({ before: TRUSTED, earlierStep })).toEqual(DONE);
+});
+
+test("uploads when an earlier step left .lfsconfig out", async () => {
+  const earlierStep = () => {
+    git("update-index", "--skip-worktree", ".lfsconfig");
+    rmSync(".lfsconfig");
+  };
+  expect(await cleanUp({ before: TRUSTED, earlierStep })).toEqual(DONE);
+});
+
+test("records nothing of a file that .lfsconfig links to", async () => {
+  const outside = join(dir, "outside");
+  writeFileSync(outside, TRUSTED);
+  symlinkSync(outside, ".lfsconfig");
+  expect(recordLfsConfig()).toEqual([]);
+  expect(await cleanUp({})).toEqual(STOPPED);
+});

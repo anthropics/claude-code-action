@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
@@ -497,14 +498,23 @@ describe("git wrappers", () => {
       };
 
       // Pushes with a hook in place of Git LFS's, and returns whether that would upload.
-      const uploads = (recorded: string) => {
+      const uploads = (...recorded: string[]) => {
         const scripts = join(dir, "scripts");
         mkdirSync(scripts);
         for (const name of ["git-push.sh", "git-env.sh"]) {
           copyFileSync(join(SCRIPTS, name), join(scripts, name));
         }
         writeFileSync(join(scripts, ".push-branch"), SESSION_BRANCH);
-        writeFileSync(join(scripts, ".lfs-config"), recorded);
+        const digests = recorded.map(
+          (content) =>
+            spawnSync("git", ["hash-object", "--stdin"], {
+              cwd: repo,
+              env: env(),
+              encoding: "utf8",
+              input: content,
+            }).stdout,
+        );
+        writeFileSync(join(scripts, ".lfs-config"), digests.join(""));
         writeFileSync(
           join(scripts, ".git-repo"),
           `${repo}/.git\n${repo}\n${dir}\n`,
@@ -533,12 +543,25 @@ describe("git wrappers", () => {
       });
 
       test("go on when there is none", () => {
-        expect(uploads("")).toBe(true);
+        expect(uploads()).toBe(true);
       });
 
       test("are skipped when the file on disk changed", () => {
         writeFileSync(lfsConfig(), CHANGED);
-        expect(uploads("")).toBe(false);
+        expect(uploads()).toBe(false);
+      });
+
+      test("go on when the versions on disk and in git differed before", () => {
+        writeFileSync(lfsConfig(), BEFORE);
+        add();
+        writeFileSync(lfsConfig(), CHANGED);
+        expect(uploads(BEFORE, CHANGED)).toBe(true);
+      });
+
+      test("are skipped when the file is a link", () => {
+        writeFileSync(join(dir, "outside"), BEFORE);
+        symlinkSync(join(dir, "outside"), lfsConfig());
+        expect(uploads(BEFORE)).toBe(false);
       });
 
       test("are skipped when only the committed file changed", () => {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { checkCommitPaths } from "../src/mcp/commit-checks";
@@ -85,6 +85,23 @@ describe("checkCommitPaths", () => {
     expect(check(["a.proc"])).toThrow("a.proc can't be committed");
     expect(check(["a.enc"], true)).not.toThrow();
     expect(check(["a.bin", "a.txt", "a.ts"])).not.toThrow();
+  });
+
+  test("refuses to delete a directory if a pattern is recorded", () => {
+    writeFileSync(restoredPathsFile, ":(top,glob)**/package.json\n");
+    mkdirSync(join(repoDir, "packages/b"), { recursive: true });
+    expect(check(["packages/b"], true)).toThrow("packages/b can't be");
+    expect(check(["packages/b/a.ts"], true)).not.toThrow();
+  });
+
+  test("doesn't need git", () => {
+    const path = process.env.PATH;
+    process.env.PATH = dir;
+    try {
+      expect(check(["a.ts"])).not.toThrow();
+    } finally {
+      process.env.PATH = path;
+    }
   });
 
   test("doesn't need a checkout", () => {

@@ -3,7 +3,6 @@ import { execFileSync } from "child_process";
 import {
   closeSync,
   constants,
-  existsSync,
   fchmodSync,
   fchownSync,
   fstatSync,
@@ -17,6 +16,7 @@ import {
   writeFileSync,
 } from "fs";
 import { homedir } from "os";
+import { recordLfsConfig } from "./lfs-config";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
 
 // The action itself writes to some after the session. A session may write to one that
@@ -152,7 +152,7 @@ function filesLaterStepsTrust(): TrackedFile[] {
   });
 }
 
-function isSameOrInside(child: string, parent: string): boolean {
+export function isSameOrInside(child: string, parent: string): boolean {
   const path = relative(parent, child);
   // On Windows, the path to another drive is absolute.
   return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
@@ -552,11 +552,7 @@ export function prepareGitForSession({ hooks }: { hooks: boolean }): void {
       const home = process.env.HOME || homedir();
       writeSessionFile(".git-repo", `${gitDir}\n${workTree}\n${home}\n`);
       // scripts/git-push.sh has Git LFS upload nothing if this changes.
-      const lfsConfig = join(workTree, ".lfsconfig");
-      writeSessionFile(
-        ".lfs-config",
-        existsSync(lfsConfig) ? readFileSync(lfsConfig, "utf8") : "",
-      );
+      writeSessionFile(".lfs-config", `${recordLfsConfig().join("\n")}\n`);
     }
   } catch (error) {
     core.warning(

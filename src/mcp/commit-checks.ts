@@ -1,5 +1,5 @@
 import { execFileSync } from "child_process";
-import { existsSync, readFileSync } from "fs";
+import { existsSync, lstatSync, readFileSync } from "fs";
 import { join, posix, sep } from "path";
 
 const REVIEW_COPIES = ".claude-pr";
@@ -37,8 +37,9 @@ function filtersByPath(paths: string[], repoDir: string): Map<string, string> {
       paths.map((path) => `${path}\0`).join(""),
     ).split("\0");
   } catch (error) {
-    // Commits through the API don't need a checkout.
-    if (/not a git repository/.test(String((error as Error).message))) {
+    // Commits through the API don't need a checkout, or git.
+    const { code, message } = error as { code?: string; message?: string };
+    if (code === "ENOENT" || /not a git repository/.test(message ?? "")) {
       return new Map();
     }
     throw new Error("Could not check these files for git filters");
@@ -96,7 +97,20 @@ export function checkCommitPaths(
     ),
     "the action took them from another branch for this run.",
   );
-  if (isDelete) return;
+  if (isDelete) {
+    // Any directory can hold one of the files that a pattern names.
+    refuse(
+      names.filter(
+        (name) =>
+          restored.some((spec) => spec.includes("**/")) &&
+          lstatSync(join(repoDir, name), {
+            throwIfNoEntry: false,
+          })?.isDirectory(),
+      ),
+      "it is a directory, so delete its files by name.",
+    );
+    return;
+  }
   const filters = filtersByPath(names, repoDir);
   refuse(
     names.filter((name) => filters.has(name)),

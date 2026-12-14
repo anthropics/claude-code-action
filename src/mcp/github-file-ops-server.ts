@@ -444,7 +444,10 @@ server.tool(
           return normalizedPath.slice(resolvedRepoDir.length + 1);
         }),
       );
-      checkCommitPaths(processedPaths, { isDelete: true });
+      checkCommitPaths(processedPaths, {
+        repoDir: resolvedRepoDir,
+        isDelete: true,
+      });
 
       // 1. Get the branch reference (create if doesn't exist)
       const baseSha = await getOrCreateBranchRef(

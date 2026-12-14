@@ -3,8 +3,7 @@ import { GITHUB_SERVER_URL } from "../api/config";
 import { encodeBranchNameForUrl } from "./comments/common";
 import * as core from "@actions/core";
 import { $ } from "bun";
-import { existsSync, readFileSync } from "fs";
-import { join } from "path";
+import { hasLfsConfigFromBefore } from "./lfs-config";
 
 /** Git's output can hold file names, so it's logged through console. */
 async function git(...args: string[]): Promise<void> {
@@ -16,37 +15,7 @@ async function git(...args: string[]): Promise<void> {
   }
 }
 
-const withoutCarriageReturns = (content: Buffer): string =>
-  content.toString("latin1").replaceAll("\r\n", "\n");
-
-/**
- * Whether .lfsconfig is as it was in a commit, or missing in both. Git LFS uploads to the
- * server it names, and a session can edit it. Git LFS takes the one on disk, or HEAD's.
- */
-async function hasLfsConfigOf(commit: string | undefined): Promise<boolean> {
-  if (!commit) return false;
-  const readFrom = async (revision: string): Promise<string | null> => {
-    // Fails if the commit isn't here
-    const entry = await $`git ls-tree --full-tree ${revision} .lfsconfig`
-      .quiet()
-      .text();
-    if (!entry) return null;
-    const blob = await $`git cat-file blob ${`${revision}:.lfsconfig`}`.quiet();
-    return withoutCarriageReturns(blob.stdout);
-  };
-  const root = (await $`git rev-parse --show-toplevel`.quiet().text()).trim();
-  const path = join(root, ".lfsconfig");
-  const expected = await readFrom(commit);
-  const onDisk = existsSync(path)
-    ? withoutCarriageReturns(readFileSync(path))
-    : null;
-  return onDisk === expected && (await readFrom("HEAD")) === expected;
-}
-
-async function pushLfsObjects(
-  branch: string,
-  startCommit: string | undefined,
-): Promise<void> {
+async function pushLfsObjects(branch: string): Promise<void> {
   let tracked: string;
   try {
     tracked = await $`git lfs ls-files --name-only`.quiet().text();
@@ -54,7 +23,7 @@ async function pushLfsObjects(
     return; // Git LFS isn't installed here
   }
   if (!tracked.trim()) return;
-  if (!(await hasLfsConfigOf(startCommit).catch(() => false))) {
+  if (!hasLfsConfigFromBefore()) {
     const message =
       "The session changed .lfsconfig, or the action could not tell, so its uncommitted changes were not pushed";
     core.warning(message);
@@ -160,10 +129,7 @@ export async function checkAndCommitOrDeleteBranch(
               await git("commit", "-m", commitMessage);
 
               // Hooks are off by now, and Git LFS uploads from a hook.
-              await pushLfsObjects(
-                claudeBranch,
-                comparison.merge_base_commit?.sha,
-              );
+              await pushLfsObjects(claudeBranch);
 
               // Push the changes
               await git("push", "origin", claudeBranch);

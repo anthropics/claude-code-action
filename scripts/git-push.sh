@@ -50,20 +50,31 @@ case "$2" in
 esac
 
 # Git LFS's hook uploads to the server that .lfsconfig names. It reads the file on disk,
-# or the one in the index or HEAD if there is none. Skip the upload unless each of these
-# that exists is the one from before the session.
+# or the one in the index or HEAD if there is none. Skip the upload unless each version
+# there is was there before the session, when the action recorded their digests.
 if [[ -e "$script_dir/.lfs-config" ]]; then
-  before="$(tr -d '\r' <"$script_dir/.lfs-config")"
-  for now in \
-    "$(cat "${work_tree:-.}/.lfsconfig" 2>/dev/null | tr -d '\r')" \
-    "$(git "${git_args[@]}" cat-file blob :.lfsconfig 2>/dev/null | tr -d '\r')" \
-    "$(git "${git_args[@]}" cat-file blob HEAD:.lfsconfig 2>/dev/null | tr -d '\r')"; do
-    if [[ -n "$now" && "$now" != "$before" ]]; then
-      export GIT_LFS_SKIP_PUSH=1
-      echo "Note: .lfsconfig changed in this session, so Git LFS files are not uploaded" >&2
-      break
+  before="$(<"$script_dir/.lfs-config")"
+  is_from_before() {
+    local digest
+    digest="$(tr -d '\r' | git "${git_args[@]}" hash-object --stdin)" || return 1
+    [[ $'\n'"$before"$'\n' == *$'\n'"$digest"$'\n'* ]]
+  }
+  lfs_config="${work_tree:-.}/.lfsconfig"
+  changed=false
+  if [[ -L "$lfs_config" || ( -e "$lfs_config" && ! -f "$lfs_config" ) ]]; then
+    changed=true
+  elif [[ -e "$lfs_config" ]]; then
+    is_from_before <"$lfs_config" || changed=true
+  fi
+  for revision in :.lfsconfig HEAD:.lfsconfig; do
+    if git "${git_args[@]}" cat-file -e "$revision" 2>/dev/null; then
+      git "${git_args[@]}" cat-file blob "$revision" | is_from_before || changed=true
     fi
   done
+  if [[ "$changed" == true ]]; then
+    export GIT_LFS_SKIP_PUSH=1
+    echo "Note: .lfsconfig changed in this session, so Git LFS files are not uploaded" >&2
+  fi
 fi
 
 # The full refspec fixes the target, whatever HEAD points at, and can't be forced.

@@ -37,9 +37,14 @@ describe("path_to_claude_code_executable", () => {
     expect(readFileSync(githubPath, "utf8")).toBe("/opt/tools\n");
   });
 
-  test("doesn't add the checkout to PATH for a bare name", async () => {
-    process.env.PATH_TO_CLAUDE_CODE_EXECUTABLE = "claude";
-    expect(await installClaudeCode()).toBe("claude");
+  test.each([
+    "claude",
+    "./claude",
+    "tools/claude",
+    join(process.cwd(), "claude"),
+  ])("doesn't add the checkout to PATH for %s", async (path) => {
+    process.env.PATH_TO_CLAUDE_CODE_EXECUTABLE = path;
+    expect(await installClaudeCode()).toBe(path);
     expect(process.env.PATH).toBe(saved.PATH);
     expect(readFileSync(githubPath, "utf8")).toBe("");
   });

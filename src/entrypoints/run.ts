@@ -7,7 +7,7 @@
  */
 
 import * as core from "@actions/core";
-import { basename, delimiter, dirname } from "path";
+import { delimiter, dirname, resolve } from "path";
 import { spawn } from "child_process";
 import { appendFile } from "fs/promises";
 import { existsSync, readFileSync } from "fs";
@@ -44,6 +44,7 @@ import {
   actionDenyRules,
   clearSessionState,
   disableGitPrograms,
+  isSameOrInside,
   hideOriginToken,
   mixHomeDenyRules,
   pinRestoredPaths,
@@ -107,8 +108,9 @@ export async function installClaudeCode(): Promise<string> {
       );
     }
     console.log(`Using custom Claude Code executable: ${customExecutable}`);
-    // A bare name is found on PATH already, and its directory would be the checkout.
-    if (basename(customExecutable) === customExecutable) {
+    // A directory in the checkout stays off PATH. For a bare name, that would be the
+    // checkout itself, though the name is found on PATH already.
+    if (isSameOrInside(resolve(customExecutable), process.cwd())) {
       return customExecutable;
     }
     const claudeDir = dirname(customExecutable);
