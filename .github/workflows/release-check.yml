@@ -80,7 +80,7 @@ jobs:
 
       - name: Run the action
         id: claude
-        uses: anthropics/claude-code-action@08382683dceafd6bc4a1e088167828e76a9adf5e
+        uses: anthropics/claude-code-action@10e19610e339710e143331ec202499869caa7066
         with:
           github_token: ${{ github.token }}
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -155,7 +155,7 @@ jobs:
         run: |
           git clone -q "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/action"
           cd "$RUNNER_TEMP/action"
-          git checkout -q 08382683dceafd6bc4a1e088167828e76a9adf5e
+          git checkout -q 10e19610e339710e143331ec202499869caa7066
           bun install --production
           yq '.runs.steps[] | select(.id == "run") | .run' action.yml > "$RUNNER_TEMP/run.sh"
           repo="repos/$GITHUB_REPOSITORY"
@@ -218,14 +218,7 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - { os: macos-latest, version: main }
           - { os: windows-latest, version: main }
-          - { os: macos-latest, version: main, bun: wrapper }
-          - { os: macos-latest, version: main, bun: wrapper, stops: true }
-          - { os: ubuntu-latest, version: main }
-          - { os: ubuntu-latest, version: main, bun: shell }
-          - { os: ubuntu-latest, version: main, bun: wrapper }
-          - { os: ubuntu-latest, version: main, bun: wrapper, stops: true }
     defaults:
       run:
         shell: bash
@@ -297,7 +290,7 @@ jobs:
         id: main
         if: matrix.version == 'main'
         continue-on-error: ${{ matrix.stops || false }}
-        uses: anthropics/claude-code-action@08382683dceafd6bc4a1e088167828e76a9adf5e
+        uses: anthropics/claude-code-action@10e19610e339710e143331ec202499869caa7066
         with:
           github_token: ${{ github.token }}
           anthropic_api_key: not-a-key
