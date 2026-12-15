@@ -366,6 +366,7 @@ function writeAsBefore(
 export function snapshotSessionFiles(
   beforeSession?: () => (() => void) | void,
 ): () => void {
+  removeLeftoverHelpers();
   const files = filesLaterStepsTrust();
   const snapshots = files.map(readSnapshot);
   // What the action changes for the session goes back too, without a warning.
@@ -571,6 +572,9 @@ const gitOutput = (...args: string[]): string | null => {
   }
 };
 
+// A step in action.yml deletes files whose names start like this.
+const SESSION_TOKEN_FILE = "git-credentials-session";
+
 const quoteForConfig = (text: string): string =>
   `"${text.replace(/["\\]/g, "\\$&")}"`;
 
@@ -600,10 +604,16 @@ function setInRepositoryConfig(settings: [string, string][]): void {
     (setting) => included.has(setting[0].toLowerCase()) || !isInForce(setting),
   );
   if (toAppend.length > 0) {
+    // With two values for a key, a plain `git config <key> <value>` fails.
+    for (const [key] of toAppend) {
+      gitOutput("config", "--local", "--unset-all", key);
+    }
     try {
       appendFileSync(resolveGitPath("config")!, `\n${toConfigText(toAppend)}`);
     } catch {
-      // The environment is left
+      for (const [key, value] of toAppend) {
+        gitOutput("config", "--local", "--replace-all", key, value);
+      }
     }
   }
   // Config for the worktree and the workflow's own variables still outrank it.
@@ -625,7 +635,7 @@ function setLfsConfigForSession(): () => void {
   if (lfsSettings.length === 0) return () => {};
   const path = join(
     process.env.RUNNER_TEMP || tmpdir(),
-    `git-credentials-session-${randomUUID()}.config`,
+    `${SESSION_TOKEN_FILE}-${randomUUID()}.config`,
   );
   try {
     // tokenFileDenyRules covers it, since a URL that the workflow set can hold a password.
@@ -697,19 +707,42 @@ export function prepareGitForSession({
   return undo;
 }
 
-/** The config files of submodules that include one of these files. */
-function submoduleConfigsIncluding(files: string[]): string[] {
+function submoduleConfigs(): string[] {
   const modules = resolveGitPath("modules");
   if (!modules) return [];
-  let configs: string[];
   try {
-    configs = readdirSync(modules, { recursive: true, encoding: "utf8" })
+    return readdirSync(modules, { recursive: true, encoding: "utf8" })
       .filter((path) => basename(path) === "config")
       .map((path) => join(modules, path));
   } catch {
     return []; // There are none
   }
-  return configs.filter((config) => {
+}
+
+/**
+ * Takes out the sections that useCheckoutToken added in a run that was killed. Their token
+ * is gone, and their empty helper turns off the runner's own.
+ */
+function removeLeftoverHelpers(): void {
+  const section = new RegExp(
+    `\\n\\[credential "[^\\n]*"\\]\\n\\thelper =\\n\\thelper = [^\\n]*/${SESSION_TOKEN_FILE}-[^\\n]*\\n`,
+    "g",
+  );
+  const config = resolveGitPath("config");
+  for (const path of [...(config ? [config] : []), ...submoduleConfigs()]) {
+    try {
+      const content = readFileSync(path, "latin1");
+      const rest = content.replace(section, "");
+      if (rest !== content) writeFileSync(path, rest, "latin1");
+    } catch {
+      // It isn't a file, or can't be changed
+    }
+  }
+}
+
+/** The config files of submodules that include one of these files. */
+function submoduleConfigsIncluding(files: string[]): string[] {
+  return submoduleConfigs().filter((config) => {
     const pattern = "^include(if\\..*)?\\.path$";
     const args = ["--file", config, "-z", "--get-regexp", pattern];
     const includes = gitOutput("config", ...args)?.split("\0") ?? [];
@@ -772,7 +805,7 @@ function useCheckoutToken(
   );
   const temp = process.env.RUNNER_TEMP || tmpdir();
   // The name is different each time, like those that checkout gives its files.
-  const name = `git-credentials-session-${randomUUID()}.config`;
+  const name = `${SESSION_TOKEN_FILE}-${randomUUID()}.config`;
   const tokenFile = join(temp, name);
   writeFileSync(tokenFile, token, { mode: 0o600, flag: "wx" });
   // Git runs it through sh, which would strip Windows backslashes.
@@ -802,8 +835,9 @@ function useCheckoutToken(
   }
 
   return () => {
-    rmSync(tokenFile, { force: true, recursive: true });
+    // These warn rather than throw, and deleting the file can throw.
     for (const undo of changes) undo();
+    rmSync(tokenFile, { force: true, recursive: true });
   };
 }
 
@@ -844,6 +878,14 @@ function addToSubmoduleConfig(
           ? before.content
           : Buffer.from(content.slice(0, position) + kept + rest, "latin1"),
       );
+      const isReplaced =
+        now.wasSymlink !== before.wasSymlink ||
+        content !== `${before.content?.toString("latin1")}${added}`;
+      if (position < 0 && isReplaced) {
+        core.warning(
+          `The session changed ${before.label}, so it is back to how it was before`,
+        );
+      }
     } catch {
       core.warning(`Could not restore ${before.label} after the session`);
     }

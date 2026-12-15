@@ -537,8 +537,11 @@ async function run() {
       );
       const removeSettings = prepareGitForSession({ hooks: hooksOff });
       return () => {
-        removeToken();
-        removeSettings();
+        try {
+          removeToken();
+        } finally {
+          removeSettings();
+        }
       };
     });
 

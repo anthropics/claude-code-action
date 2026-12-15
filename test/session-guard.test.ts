@@ -541,6 +541,7 @@ describe("session guard", () => {
       expect(effective("core.fsmonitor")).toBe("false");
       expect(effective("core.hooksPath")).toBe("/dev/null");
       expect(process.env.GIT_CONFIG_COUNT).toBeUndefined();
+      expect(() => git("config", "core.hooksPath", ".husky/_")).not.toThrow();
     });
 
     test("outranks config for the worktree", () => {
@@ -1140,6 +1141,24 @@ describe("session guard", () => {
         expect(readFileSync(config, "utf8")).not.toContain("helper");
       });
 
+      test("takes out the helpers that a killed run left", () => {
+        const module = join(dir, "repo", ".git", "modules", "lib");
+        git("init", "-q", "--bare", module);
+        const config = join(module, "config");
+        git("config", "--file", config, "includeIf.gitdir:/x.path", file);
+        const before = readFileSync(config, "utf8");
+        snapshotSessionFiles(hide); // Without what undoes it
+        for (const path of [config, ".git/config"]) {
+          const content = readFileSync(path, "utf8");
+          expect(content).toContain("git-credentials-session-");
+        }
+        snapshotSessionFiles();
+        expect(readFileSync(config, "utf8")).toBe(before);
+        expect(readFileSync(".git/config", "utf8")).not.toContain(
+          "git-credentials-session-",
+        );
+      });
+
       test("restores a submodule's config that the session replaced", () => {
         const module = join(dir, "repo", ".git", "modules", "lib");
         git("init", "-q", "--bare", module);
@@ -1155,6 +1174,7 @@ describe("session guard", () => {
         expect(lstatSync(config).isSymbolicLink()).toBe(false);
         expect(readFileSync(config, "utf8")).toBe(before);
         expect(readFileSync(other, "utf8")).toBe("other");
+        expect(warnings().join(" ")).toContain("a submodule's git config");
       });
 
       test("doesn't follow a link in place of a submodule's directory", () => {
