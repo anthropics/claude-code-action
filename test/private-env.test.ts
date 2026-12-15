@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "child_process";
-import { readFileSync } from "fs";
-import { join } from "path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { dirname, join } from "path";
 
 const LEAKS = `
   import { readFileSync } from "fs";
@@ -24,7 +25,30 @@ function script(action: string): string {
 }
 
 describe.skipIf(process.platform === "win32")("private environment", () => {
-  const run = (action: string, os: string) => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "private-env-"));
+    useBun("");
+  });
+
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const wrapped = { INPUT_PATH_TO_BUN_EXECUTABLE: "/opt/bun" };
+
+  const useBun = (first: string) =>
+    writeFileSync(
+      join(dir, "bun"),
+      `#!/bin/bash\n${first}\nexec '${process.execPath}' "$@"\n`,
+      { mode: 0o755 },
+    );
+
+  const run = (
+    action: string,
+    os: string,
+    env: Record<string, string> = {},
+    edit = (code: string) => code,
+  ) => {
     const { stdout } = spawnSync(
       "bash",
       [
@@ -34,21 +58,27 @@ describe.skipIf(process.platform === "win32")("private environment", () => {
         "-o",
         "pipefail",
         "-c",
-        `${script(action)}\nexec "$0" -e "$1"`,
-        process.execPath,
+        `${edit(script(action))}\nexec bun -e "$0"`,
         LEAKS,
       ],
       {
         encoding: "utf8",
         env: {
           ...process.env,
+          PATH: `${dir}:${process.env.PATH}`,
+          GITHUB_ACTION_PATH: dirname(join(import.meta.dir, action)),
           RUNNER_OS: os,
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: "the-secret=",
           ALL_INPUTS: `{\n"a": "${"x".repeat(100_000)}"}`,
+          ...env,
         },
       },
     );
-    return JSON.parse(stdout);
+    const lines = stdout.trim().split("\n");
+    return {
+      ...JSON.parse(lines.at(-1)!),
+      hasWarning: lines.some((line) => line.startsWith("::warning::")),
+    };
   };
 
   for (const action of ["../action.yml", "../base-action/action.yml"]) {
@@ -58,6 +88,35 @@ describe.skipIf(process.platform === "win32")("private environment", () => {
       expect(result.inputs).toHaveLength(100_000 + 10);
       expect(result.fd).toBeUndefined();
       expect(result.exposed).toBe(false);
+      expect(result.hasWarning).toBe(false);
+    });
+
+    test(`${action} keeps it out with a wrapper that leaves the pipe open`, () => {
+      const result = run(action, "Linux", wrapped);
+      expect(result.value).toBe("the-secret=");
+      expect(result.exposed).toBe(false);
+      expect(result.hasWarning).toBe(false);
+    });
+
+    for (const [name, code] of [
+      ["wrapper closes the pipe", "exec 3<&-"],
+      ["wrapper drops other variables", "unset ACTION_PRIVATE_ENV_FD"],
+    ]) {
+      test(`${action} starts Bun where a ${name}`, () => {
+        useBun(code!);
+        const result = run(action, "Linux", wrapped);
+        expect(result.value).toBe("the-secret=");
+        expect(result.inputs).toHaveLength(100_000 + 10);
+        expect(result.hasWarning).toBe(true);
+      });
+    }
+
+    test(`${action} starts Bun where the shell can't make the pipe`, () => {
+      const result = run(action, "Linux", {}, (code) =>
+        code.replace("<(", "<(("),
+      );
+      expect(result.value).toBe("the-secret=");
+      expect(result.hasWarning).toBe(true);
     });
   }
 
