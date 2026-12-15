@@ -307,9 +307,9 @@ runs:
         #
         # Bun takes more settings from the directory it starts in, so start it in the
         # action's. start-directory.ts moves back. Bash on Windows has its own form of
-        # paths, which only "pwd -W" turns into the usual one.
-        ACTION_START_DIRECTORY="$(pwd -W 2>/dev/null || pwd)"
-        export ACTION_START_DIRECTORY
+        # paths, which Bun can't use.
+        export ACTION_START_DIRECTORY="$PWD"
+        if [ "$RUNNER_OS" = "Windows" ]; then ACTION_START_DIRECTORY="$GITHUB_WORKSPACE"; fi
         exec bun --cwd="$GITHUB_ACTION_PATH" --no-env-file \
           --config="${GITHUB_ACTION_PATH}/bunfig.toml" \
           --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" \
