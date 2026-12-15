@@ -133,7 +133,7 @@ I've updated the proposal based on your suggestions.
       },
     ];
 
-    const result = formatComments(comments);
+    const result = formatComments(comments, "id");
 
     // Verify hidden content is removed
     expect(result).not.toContain("<!-- Internal note");
@@ -160,7 +160,7 @@ I've updated the proposal based on your suggestions.
     );
     expect(result).toContain("Test note: All systems checked.");
     expect(result).toContain("Ready for implementation");
-    expect(result).toContain("[reviewer1 at");
-    expect(result).toContain("[author1 at");
+    expect(result).toContain('<comment_id author="reviewer1"');
+    expect(result).toContain('<comment_id author="author1"');
   });
 });
