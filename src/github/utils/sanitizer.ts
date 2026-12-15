@@ -11,8 +11,6 @@ export function stripInvisibleCharacters(content: string): string {
     /(?!\uFE0F)\p{Default_Ignorable_Code_Point}|[\uFFF9-\uFFFB]/gu,
     "",
   );
-  // Controls that join Egyptian hieroglyphs, which display as nothing too.
-  content = content.replace(/[\u{13430}-\u{1343F}]/gu, "");
   return content;
 }
 
@@ -54,29 +52,22 @@ export function stripHiddenAttributes(content: string): string {
   return content;
 }
 
-// Characters that HTML or Markdown gives a meaning to. GitHub displays one that
-// is written as an entity as plain text, so it stays an entity here: decoding
-// it would turn displayed text into a comment, a tag or other markup.
-const MARKUP_CHARACTER = /[<>&!=`[\]()-]/;
-
 export function normalizeHtmlEntities(content: string): string {
-  return content.replace(
-    /&#(?:(\d+)|[xX]([0-9a-fA-F]+));/g,
-    (entity, decimal?: string, hex?: string) => {
-      const code = decimal ? parseInt(decimal, 10) : parseInt(hex!, 16);
-      const isSurrogate = code >= 0xd800 && code <= 0xdfff;
-      // Code points that Unicode never gives to a character.
-      const isNoncharacter =
-        (code >= 0xfdd0 && code <= 0xfdef) || (code & 0xfffe) === 0xfffe;
-      if (code < 32 || code > 0x10ffff || isSurrogate || isNoncharacter) {
-        return "";
-      }
-      const char = String.fromCodePoint(code);
-      return MARKUP_CHARACTER.test(char)
-        ? entity
-        : stripInvisibleCharacters(char);
-    },
-  );
+  content = content.replace(/&#(\d+);/g, (_, dec) => {
+    const num = parseInt(dec, 10);
+    if (num >= 32 && num <= 126) {
+      return String.fromCharCode(num);
+    }
+    return "";
+  });
+  content = content.replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+    const num = parseInt(hex, 16);
+    if (num >= 32 && num <= 126) {
+      return String.fromCharCode(num);
+    }
+    return "";
+  });
+  return content;
 }
 
 export function sanitizeContent(content: string): string {
@@ -86,8 +77,6 @@ export function sanitizeContent(content: string): string {
   content = stripMarkdownLinkTitles(content);
   content = stripHiddenAttributes(content);
   content = normalizeHtmlEntities(content);
-  // Decoding can complete an attribute's name.
-  content = stripHiddenAttributes(content);
   content = redactGitHubTokens(content);
   return content;
 }
