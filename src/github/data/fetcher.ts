@@ -1,6 +1,7 @@
 import { execFileSync } from "child_process";
 import type { IssuesEvent } from "@octokit/webhooks-types";
 import type { Octokits } from "../api/client";
+import { isSameLogin } from "../validation/actor";
 import { ISSUE_QUERY, PR_QUERY, USER_QUERY } from "../api/queries/github";
 import {
   isIssueCommentEvent,
@@ -21,6 +22,8 @@ import type {
 } from "../types";
 import type { CommentWithImages } from "../utils/image-downloader";
 import { downloadCommentImages } from "../utils/image-downloader";
+import { sanitizeTypedText } from "../utils/typed-text";
+import { retryWithBackoff } from "../../utils/retry";
 import {
   parseActorFilter,
   resolveActorName,
@@ -116,18 +119,31 @@ async function findIssueEventTime(
     event: string;
     label?: { name?: string | null };
     assignee?: { login?: string } | null;
+    actor?: { login?: string } | null;
+    assigner?: { login?: string } | null;
   }) => boolean;
+  // Only the event from the person who passed the permission check counts. Someone
+  // else removing and re-adding the label must not move the cutoff for comments.
+  // Assignments name the person who made them separately, as the assigner.
+  const byActor = (event: {
+    actor?: { login?: string } | null;
+    assigner?: { login?: string } | null;
+  }) => isSameLogin((event.assigner ?? event.actor)?.login, context.actor);
 
   if (payload.action === "labeled") {
     const labelName = payload.label?.name;
     if (!labelName) return undefined;
     matches = (event) =>
-      event.event === "labeled" && event.label?.name === labelName;
+      event.event === "labeled" &&
+      event.label?.name === labelName &&
+      byActor(event);
   } else if (payload.action === "assigned") {
     const assigneeLogin = payload.assignee?.login;
     if (!assigneeLogin) return undefined;
     matches = (event) =>
-      event.event === "assigned" && event.assignee?.login === assigneeLogin;
+      event.event === "assigned" &&
+      event.assignee?.login === assigneeLogin &&
+      byActor(event);
   } else {
     return undefined;
   }
@@ -231,6 +247,25 @@ export function extractOriginalBody(
   }
 
   return undefined;
+}
+
+/**
+ * Extracts the text that can hold the request: the comment or review that
+ * triggered the run or, for an issue or pull request event, the body.
+ */
+export function extractRequestText(
+  context: ParsedGitHubContext,
+): string | undefined {
+  if (
+    isIssueCommentEvent(context) ||
+    isPullRequestReviewCommentEvent(context)
+  ) {
+    return context.payload.comment.body;
+  } else if (isPullRequestReviewEvent(context)) {
+    return context.payload.review.body ?? undefined;
+  }
+
+  return extractOriginalBody(context) ?? undefined;
 }
 
 /**
@@ -371,6 +406,8 @@ type FetchDataParams = {
   triggerTime?: string;
   originalTitle?: string;
   originalBody?: string | null;
+  /** The text that can hold the request, as typed. */
+  requestText?: string;
   includeCommentsByActor?: string;
   excludeCommentsByActor?: string;
 };
@@ -387,6 +424,11 @@ export type FetchDataResult = {
   reviewData: { nodes: GitHubReview[] } | null;
   imageUrlMap: Map<string, string>;
   triggerDisplayName?: string | null;
+  /**
+   * The text that can hold the request, as typed but without what GitHub
+   * doesn't display.
+   */
+  requestText?: string;
 };
 
 export async function fetchGitHubData({
@@ -398,6 +440,7 @@ export async function fetchGitHubData({
   triggerTime,
   originalTitle,
   originalBody,
+  requestText,
   includeCommentsByActor,
   excludeCommentsByActor,
 }: FetchDataParams): Promise<FetchDataResult> {
@@ -491,10 +534,17 @@ export async function fetchGitHubData({
       }
 
       try {
-        // Use git hash-object to compute the SHA for the current file content
-        const sha = execFileSync("git", ["hash-object", file.path], {
-          encoding: "utf-8",
-        }).trim();
+        // Use git hash-object to compute the SHA for the current file content, as it is
+        // on disk. The filters that git's config sets haven't been checked yet.
+        const sha = execFileSync(
+          "git",
+          ["hash-object", "--no-filters", "--", file.path],
+          {
+            encoding: "utf-8",
+            // Its errors name the file, so they are only logged below.
+            stdio: ["ignore", "pipe", "pipe"],
+          },
+        ).trim();
         return {
           ...file,
           sha,
@@ -569,6 +619,13 @@ export async function fetchGitHubData({
   // Use the original body from the webhook payload if provided (TOCTOU protection).
   // The webhook payload captures the body at event time, before any attacker edits.
   if (originalBody !== undefined) {
+    // bodyHTML comes from the current body, which may differ from the body
+    // in the event.
+    if (!isSameText(contextData.body, originalBody ?? "")) {
+      contextData.bodyHTML = originalBody
+        ? await renderMarkdown(octokits, originalBody, repository)
+        : "";
+    }
     contextData.body = originalBody ?? "";
   }
 
@@ -637,7 +694,43 @@ export async function fetchGitHubData({
     reviewData,
     imageUrlMap,
     triggerDisplayName,
+    requestText:
+      requestText &&
+      (await sanitizeTypedText(requestText, (text) =>
+        renderMarkdown(octokits, text, repository),
+      )),
   };
+}
+
+// Renders `text` as GitHub shows it in `repository`'s issues and pull requests.
+// Returns undefined if GitHub can't render it.
+async function renderMarkdown(
+  octokits: Octokits,
+  text: string,
+  repository: string,
+): Promise<string | undefined> {
+  try {
+    const response = await retryWithBackoff(
+      () =>
+        octokits.rest.markdown.render({
+          text,
+          mode: "gfm",
+          context: repository,
+        }),
+      { maxAttempts: 3, initialDelayMs: 500 },
+    );
+    return response.data;
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    console.warn(
+      `GitHub couldn't render a text${status ? ` (HTTP ${status})` : ""}`,
+    );
+    return undefined;
+  }
+}
+
+function isSameText(a: string, b: string): boolean {
+  return a.replaceAll("\r\n", "\n") === b.replaceAll("\r\n", "\n");
 }
 
 export type UserQueryResponse = {

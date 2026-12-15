@@ -2,7 +2,36 @@ import type { Octokits } from "../api/client";
 import { GITHUB_SERVER_URL } from "../api/config";
 import { encodeBranchNameForUrl } from "./comments/common";
 import { validateBranchName } from "./branch";
+import * as core from "@actions/core";
 import { $ } from "bun";
+import { isLfsConfigUnchanged } from "./lfs-config";
+
+/** Git's output can hold file names, so it's logged through console. */
+async function git(...args: string[]): Promise<void> {
+  const result = await $`git ${args}`.quiet().nothrow();
+  const output = `${result.stdout}${result.stderr}`.trim();
+  if (output) console.log(output);
+  if (result.exitCode !== 0) {
+    throw new Error(`Command failed: git ${args.join(" ")}`);
+  }
+}
+
+async function pushLfsObjects(branch: string): Promise<void> {
+  let tracked: string;
+  try {
+    tracked = await $`git lfs ls-files --name-only`.quiet().text();
+  } catch {
+    return; // Git LFS isn't installed here
+  }
+  if (!tracked.trim()) return;
+  if (!isLfsConfigUnchanged()) {
+    const message =
+      "The session changed .lfsconfig, or the action could not tell, so its uncommitted changes were not pushed";
+    core.warning(message);
+    throw new Error(message);
+  }
+  await git("lfs", "push", "origin", branch);
+}
 
 export async function checkAndCommitOrDeleteBranch(
   octokit: Octokits,
@@ -29,7 +58,7 @@ export async function checkAndCommitOrDeleteBranch(
   // .claude/settings.json. Excluding those there would silently drop the work.
   const pathspecArgs =
     restoredConfigPaths.length > 0
-      ? ["--", ".", ...restoredConfigPaths.map((p) => `:(exclude)${p}`)]
+      ? ["--", ".", ...restoredConfigPaths.map((p) => `:(exclude,literal)${p}`)]
       : [];
 
   if (pathspecArgs.length > 0) {
@@ -106,15 +135,18 @@ export async function checkAndCommitOrDeleteBranch(
               console.log("Found uncommitted changes, committing them...");
 
               // Add all changes, minus anything restored from the base branch
-              await $`git add -A ${pathspecArgs}`;
+              await git("add", "-A", ...pathspecArgs);
 
               // Commit with a descriptive message
               const runId = process.env.GITHUB_RUN_ID || "unknown";
               const commitMessage = `Auto-commit: Save uncommitted changes from Claude\n\nRun ID: ${runId}`;
-              await $`git commit -m ${commitMessage}`;
+              await git("commit", "-m", commitMessage);
+
+              // Hooks are off by now, and Git LFS uploads from a hook.
+              await pushLfsObjects(claudeBranch);
 
               // Push the changes
-              await $`git push origin ${claudeBranch}`;
+              await git("push", "origin", claudeBranch);
 
               console.log(
                 "✅ Successfully committed and pushed uncommitted changes",
@@ -162,7 +194,12 @@ export async function checkAndCommitOrDeleteBranch(
       // expected-SHA guard, so use the authenticated origin with a lease to
       // preserve any work pushed after we observed the branch.
       const branchRef = `refs/heads/${claudeBranch}`;
-      await $`git push ${`--force-with-lease=${branchRef}:${observedBranchSha}`} origin ${`:${branchRef}`}`.quiet();
+      await git(
+        "push",
+        `--force-with-lease=${branchRef}:${observedBranchSha}`,
+        "origin",
+        `:${branchRef}`,
+      );
       console.log(`✅ Deleted empty branch: ${claudeBranch}`);
     } catch (deleteError) {
       console.error(`Failed to delete branch ${claudeBranch}:`, deleteError);

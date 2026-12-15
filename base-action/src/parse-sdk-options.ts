@@ -1,4 +1,5 @@
 import { parse as parseShellArgs } from "shell-quote";
+import { withoutProgramLookup } from "./program-lookup";
 import type { ClaudeOptions } from "./run-claude";
 import type { Options as SdkOptions } from "@anthropic-ai/claude-agent-sdk";
 
@@ -9,6 +10,7 @@ export type ParsedSdkOptions = {
   sdkOptions: SdkOptions;
   showFullOutput: boolean;
   hasJsonSchema: boolean;
+  fallbackPermissionMode?: SdkOptions["permissionMode"];
 };
 
 // Flags that should accumulate multiple values instead of overwriting
@@ -23,7 +25,7 @@ const ACCUMULATING_FLAGS = new Set([
 ]);
 
 // Delimiter used to join accumulated flag values
-const ACCUMULATE_DELIMITER = "\x00";
+export const ACCUMULATE_DELIMITER = "\x00";
 
 // shell-quote treats ()|&;<> as control operators and splits adjacent text
 // around them into separate tokens (returned as `{op}` objects, which we then
@@ -46,11 +48,11 @@ const SHELL_META_UNESCAPE = new Map(SHELL_META_PAIRS.map(([k, v]) => [v, k]));
 const SHELL_META_ESCAPE_RE = /[()|&;<>]/g;
 const SHELL_META_UNESCAPE_RE = /[-]/g;
 
-function escapeShellMeta(s: string): string {
+export function escapeShellMeta(s: string): string {
   return s.replace(SHELL_META_ESCAPE_RE, (c) => SHELL_META_ESCAPE.get(c)!);
 }
 
-function unescapeShellMeta(s: string): string {
+export function unescapeShellMeta(s: string): string {
   return s.replace(SHELL_META_UNESCAPE_RE, (c) => SHELL_META_UNESCAPE.get(c)!);
 }
 
@@ -130,7 +132,7 @@ function stripShellComments(input: string): string {
  * Accumulating flags also consume all consecutive non-flag values
  * (e.g., --allowed-tools "Tool1" "Tool2" "Tool3" captures all three).
  */
-function parseClaudeArgsToExtraArgs(
+export function parseClaudeArgsToExtraArgs(
   claudeArgs?: string,
 ): Record<string, string | null> {
   if (!claudeArgs?.trim()) return {};
@@ -184,6 +186,21 @@ function parseClaudeArgsToExtraArgs(
   }
 
   return result;
+}
+
+/**
+ * The permission mode the CLI ends up with: the last one given. `--permission-mode=x`
+ * is kept under its own key, with the value in the key's name.
+ */
+function lastPermissionMode(
+  extraArgs: Record<string, string | null>,
+): string | null | undefined {
+  const modes = Object.entries(extraArgs).flatMap(([flag, value]) => {
+    if (flag === "permission-mode") return [value];
+    const [name, inlineValue] = flag.split(/=(.*)/s);
+    return name === "permission-mode" ? [inlineValue ?? null] : [];
+  });
+  return modes.at(-1);
 }
 
 /**
@@ -259,8 +276,11 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
   const directDisallowedTools = options.disallowedTools
     ? options.disallowedTools.split(",").map((t) => t.trim())
     : [];
+  // Not deduplicated: a rule can hold a comma, so these can be pieces of rules, and the
+  // SDK joins them again. Dropping a repeated piece would break a rule and the ones after it.
   const mergedDisallowedTools = [
-    ...new Set([...extraArgsDisallowedTools, ...directDisallowedTools]),
+    ...extraArgsDisallowedTools,
+    ...directDisallowedTools,
   ];
   delete extraArgs["disallowedTools"];
   delete extraArgs["disallowed-tools"];
@@ -276,7 +296,7 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
   }
 
   // Build custom environment
-  const env: Record<string, string | undefined> = { ...process.env };
+  const env = withoutProgramLookup({ ...process.env });
   if (process.env.INPUT_ACTION_INPUTS_PRESENT) {
     env.GITHUB_ACTION_INPUTS = process.env.INPUT_ACTION_INPUTS_PRESENT;
   }
@@ -351,5 +371,10 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
     sdkOptions,
     showFullOutput,
     hasJsonSchema,
+    // Only when auto mode is what the session ends up asking for: a mode someone
+    // chose in claude_args must stay as they set it.
+    ...(lastPermissionMode(extraArgs) === "auto" && {
+      fallbackPermissionMode: options.fallbackPermissionMode,
+    }),
   };
 }
