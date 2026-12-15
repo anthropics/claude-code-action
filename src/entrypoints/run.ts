@@ -44,8 +44,8 @@ import {
   actionDenyRules,
   clearSessionState,
   disableGitPrograms,
+  hideGitTokens,
   isSameOrInside,
-  hideOriginToken,
   mixHomeDenyRules,
   pinRestoredPaths,
   prepareGitForSession,
@@ -84,6 +84,7 @@ import { setupClaudeCodeSettings } from "../../base-action/src/setup-claude-code
 import { installPlugins } from "../../base-action/src/install-plugins";
 import { preparePrompt } from "../../base-action/src/prepare-prompt";
 import { onCancel } from "../../base-action/src/cancel";
+import { GITHUB_SERVER_URL } from "../github/api/config";
 import { findProgramsOnPathOnly } from "../../base-action/src/program-lookup";
 import { escapeConsoleOutput } from "../../base-action/src/log";
 import { readPrivateEnv } from "../../base-action/src/private-env";
@@ -520,10 +521,18 @@ async function run() {
     }
 
     const sessionToken = githubToken;
+    const { allowedBots } = context.inputs;
     restoreSessionFiles = snapshotSessionFiles(() => {
       // First, because git may not find a bare repository after the other.
-      hideOriginToken(sessionToken);
+      const undo = hideGitTokens(
+        sessionToken,
+        new URL(GITHUB_SERVER_URL).origin,
+        {
+          hasOwnHelper: !!(process.env.ALLOWED_NON_WRITE_USERS || allowedBots),
+        },
+      );
       prepareGitForSession({ hooks: hooksOff });
+      return undo;
     });
 
     let claudeResult: ClaudeRunResult;
