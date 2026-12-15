@@ -1,0 +1,107 @@
+# Temporary: runs the action on real runners before a release. Not for merging.
+name: Release check
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+# One run at a time, because each case pushes to the pull request's branch
+concurrency: release-check
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+
+jobs:
+  check:
+    name: ${{ matrix.case }}
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz'
+    runs-on: ubuntu-24.04-firewall
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - { case: mention-checkout-v6, checkout: v6 }
+          - { case: mention-checkout-v4, checkout: v4 }
+          - { case: mention-commit-signing, checkout: v6, api_signing: "true" }
+          - { case: mention-ssh-signing, checkout: v6, ssh_signing: "true" }
+          - { case: prompt-checkout-v6, checkout: v6, prompt: "true" }
+          - { case: prompt-checkout-v4, checkout: v4, prompt: "true" }
+          - {
+              case: prompt-allowed-bots,
+              checkout: v6,
+              prompt: "true",
+              bots: "dependabot[bot]",
+            }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ github.head_ref }}
+    steps:
+      - name: Checkout (v6)
+        if: matrix.checkout == 'v6'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.head_ref }}
+
+      - name: Checkout (v4)
+        if: matrix.checkout == 'v4'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+
+      - name: Make a throwaway signing key
+        id: key
+        if: matrix.ssh_signing == 'true'
+        run: |
+          ssh-keygen -q -t ed25519 -N '' -C release-check -f "$RUNNER_TEMP/key"
+          while IFS= read -r line; do echo "::add-mask::$line"; done < "$RUNNER_TEMP/key"
+          { echo 'key<<END_OF_KEY'; cat "$RUNNER_TEMP/key"; echo END_OF_KEY; } >> "$GITHUB_OUTPUT"
+          rm "$RUNNER_TEMP/key"
+
+      - name: Note the branch's commit
+        id: before
+        run: echo "sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)" >> "$GITHUB_OUTPUT"
+
+      - name: Run the action
+        id: claude
+        uses: anthropics/claude-code-action@2a2c16f9476410992d7ca5ff97e8ff4a5a680f87
+        with:
+          github_token: ${{ github.token }}
+          anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          anthropic_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          anthropic_service_account_id: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          trigger_phrase: /release-check
+          use_commit_signing: ${{ matrix.api_signing || 'false' }}
+          ssh_signing_key: ${{ steps.key.outputs.key }}
+          allowed_bots: ${{ matrix.bots }}
+          prompt: ${{ matrix.prompt && 'Append one line holding the next number to release-check.md in the repository root. Commit only that file with the message "Release check", and push to the current branch. Do nothing else.' || '' }}
+          claude_args: |
+            --permission-mode auto
+            --model claude-opus-5
+            ${{ matrix.prompt && '--allowedTools "Edit,Write,Bash(git add:*),Bash(git commit:*),Bash(git push:*)"' || '' }}
+
+      - name: Check that Claude's commit reached the branch
+        if: always()
+        env:
+          BEFORE: ${{ steps.before.outputs.sha }}
+          WANT_API_SIGNATURE: ${{ matrix.api_signing }}
+          WANT_SSH_SIGNATURE: ${{ matrix.ssh_signing }}
+        run: |
+          after=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)
+          gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$after" > "$RUNNER_TEMP/compare.json"
+          jq -r '"commits: \(.ahead_by)", (.commits[] | "\(.sha[0:7]) \(.commit.author.name) verified=\(.commit.verification.verified) (\(.commit.verification.reason))"), (.files[]? | .filename)' "$RUNNER_TEMP/compare.json"
+          jq -e '.ahead_by == 1 and ([.files[].filename] == ["release-check.md"])' "$RUNNER_TEMP/compare.json"
+          if [ "$WANT_API_SIGNATURE" = true ]; then jq -e '.commits[0].commit.verification.verified' "$RUNNER_TEMP/compare.json"; fi
+          if [ "$WANT_SSH_SIGNATURE" = true ]; then jq -e '.commits[0].commit.verification.signature | startswith("-----BEGIN SSH SIGNATURE")' "$RUNNER_TEMP/compare.json"; fi
+
+      - name: Check that a later step can still push
+        if: always()
+        run: |
+          git fetch -q origin "$BRANCH"
+          git -c user.name=release-check -c user.email=release-check@users.noreply.github.com -c commit.gpgsign=false \
+            commit-tree -p FETCH_HEAD -m "Release check: push from a later step" "FETCH_HEAD^{tree}" > "$RUNNER_TEMP/sha"
+          git push origin "$(cat "$RUNNER_TEMP/sha"):refs/heads/$BRANCH"
