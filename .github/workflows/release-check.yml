@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   cases:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz' && github.event.label.name != 'windows'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz' && github.event.label.name != 'windows' && github.event.label.name != 'mcp'
     runs-on: ubuntu-latest
     permissions: {}
     outputs:
@@ -118,6 +118,70 @@ jobs:
           git -c user.name=release-check -c user.email=release-check@users.noreply.github.com -c commit.gpgsign=false \
             commit-tree -p FETCH_HEAD -m "Release check: push from a later step" "FETCH_HEAD^{tree}" > "$RUNNER_TEMP/sha"
           git push origin "$(cat "$RUNNER_TEMP/sha"):refs/heads/$BRANCH"
+
+  # A mention. Its event runs workflows from main only, so this gives the action's own script
+  # the event of the newest comment on the pull request that starts with /release-check.
+  mention:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz' && github.event.label.name == 'mcp'
+    runs-on: ubuntu-24.04-firewall
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ github.head_ref }}
+      NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+
+      - name: Get the action and the comment's event
+        run: |
+          git clone -q "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/action"
+          cd "$RUNNER_TEMP/action"
+          git checkout -q 4aae700dc1c7e0f5d5c21e3bd45d081d53ae9ce6
+          bun install --production
+          yq '.runs.steps[] | select(.id == "run") | .run' action.yml > "$RUNNER_TEMP/run.sh"
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/issues/$NUMBER/comments?per_page=100" --jq '[.[] | select(.body | startswith("/release-check"))][-1]' > "$RUNNER_TEMP/comment.json"
+          gh api "$repo/issues/$NUMBER" > "$RUNNER_TEMP/issue.json"
+          gh api "$repo" > "$RUNNER_TEMP/repo.json"
+          jq -n --slurpfile c "$RUNNER_TEMP/comment.json" --slurpfile i "$RUNNER_TEMP/issue.json" --slurpfile r "$RUNNER_TEMP/repo.json" \
+            '{action: "created", comment: $c[0], issue: $i[0], repository: $r[0], sender: $c[0].user}' > "$RUNNER_TEMP/event.json"
+          echo "before=$(gh api "$repo/git/ref/heads/$BRANCH" --jq .object.sha)" >> "$GITHUB_ENV"
+
+      - name: Run the action's script
+        env:
+          TRIGGER_PHRASE: /release-check
+          OVERRIDE_GITHUB_TOKEN: ${{ github.token }}
+          DEFAULT_WORKFLOW_TOKEN: ${{ github.token }}
+          RESTRICT_UNTRUSTED_PRS: "true"
+          ALLOW_FORK_PRS: "false"
+          BRANCH_PREFIX: claude/
+          BOT_ID: "41898282"
+          BOT_NAME: claude[bot]
+          INCLUDE_FIX_LINKS: "true"
+          ALL_INPUTS: "{}"
+          BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0"
+          INPUT_PROMPT_FILE: ${{ runner.temp }}/claude-prompts/claude-prompt.txt
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          CLAUDE_ARGS: --permission-mode auto --model claude-opus-5
+        run: |
+          export GITHUB_ACTION_PATH="$RUNNER_TEMP/action"
+          export GITHUB_EVENT_NAME=issue_comment GITHUB_EVENT_PATH="$RUNNER_TEMP/event.json" GITHUB_REF=refs/heads/main
+          unset GITHUB_HEAD_REF GITHUB_BASE_REF
+          bash --noprofile --norc -e -o pipefail "$RUNNER_TEMP/run.sh"
+
+      - name: Check the commit
+        if: always()
+        run: |
+          git fetch -q origin "$BRANCH"
+          test "$(git diff --name-only "$before" FETCH_HEAD)" = release-check.md
+          git diff "$before" FETCH_HEAD | grep -Fx '+<!-- mention -->'
 
   # The action on Windows and macOS, with a stand-in for the model, against the last release for comparison
   platform:
