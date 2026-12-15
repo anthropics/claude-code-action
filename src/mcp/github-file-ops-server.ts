@@ -2,12 +2,13 @@
 // GitHub File Operations MCP Server
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { readFile, stat } from "fs/promises";
-import { resolve } from "path";
+import { readFile, realpath, stat } from "fs/promises";
+import { relative, resolve } from "path";
 import { constants } from "fs";
 import fetch from "node-fetch";
 import { GITHUB_API_URL } from "../github/api/config";
 import { isBinaryContent } from "./binary-detection";
+import { checkCommitPaths } from "./commit-checks";
 import { validatePathWithinRepo } from "./path-validation";
 import { updateGitReference } from "./update-git-reference";
 import { encodeBranchNameForUrl } from "../github/operations/comments/common";
@@ -226,6 +227,13 @@ server.tool(
           return { fullPath, relativePath };
         }),
       );
+      const realRepoDir = await realpath(resolvedRepoDir);
+      checkCommitPaths(
+        validatedFiles.flatMap(({ fullPath, relativePath }) => [
+          ...new Set([relativePath, relative(realRepoDir, fullPath)]),
+        ]),
+        { repoDir: resolvedRepoDir },
+      );
 
       // 1. Get the branch reference (create if doesn't exist)
       const baseSha = await getOrCreateBranchRef(
@@ -436,6 +444,10 @@ server.tool(
           return normalizedPath.slice(resolvedRepoDir.length + 1);
         }),
       );
+      checkCommitPaths(processedPaths, {
+        repoDir: resolvedRepoDir,
+        isDelete: true,
+      });
 
       // 1. Get the branch reference (create if doesn't exist)
       const baseSha = await getOrCreateBranchRef(
