@@ -14,6 +14,7 @@ import {
   resolveTriggerTimestamp,
   extractOriginalTitle,
   extractOriginalBody,
+  extractRequestText,
 } from "../../github/data/fetcher";
 import { createPrompt } from "../../create-prompt";
 import {
@@ -40,12 +41,12 @@ export async function prepareTagMode({
   context,
   octokit,
   githubToken,
-  skipLfsDownloads,
+  isUntrustedPr,
 }: {
   context: GitHubContext;
   octokit: Octokits;
   githubToken: string;
-  skipLfsDownloads: boolean;
+  isUntrustedPr: boolean;
 }) {
   // Tag mode only handles entity-based events
   if (!isEntityContext(context)) {
@@ -72,6 +73,7 @@ export async function prepareTagMode({
     triggerTime,
     originalTitle,
     originalBody,
+    requestText: extractRequestText(context),
     includeCommentsByActor: context.inputs.includeCommentsByActor,
     excludeCommentsByActor: context.inputs.excludeCommentsByActor,
   });
@@ -89,7 +91,7 @@ export async function prepareTagMode({
       githubData,
       context,
       editedAt || triggerTime,
-      skipLfsDownloads,
+      isUntrustedPr,
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

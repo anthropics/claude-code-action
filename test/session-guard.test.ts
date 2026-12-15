@@ -572,6 +572,45 @@ describe("session guard", () => {
     expect(warnings()[0]).not.toContain(included);
   });
 
+  test.each([
+    ["include.path", true],
+    ["include.path", false],
+    ["includeIf.gitdir:/nowhere/.path", true],
+    ["includeIf.onbranch:later.path", false],
+  ])(
+    "undoes what a session wrote to a config file that held nothing (%s, there before: %p)",
+    (key, exists) => {
+      const included = join(dir, "git-credentials.config");
+      if (exists) writeFileSync(included, "");
+      git("config", "--add", key, included);
+      const restore = snapshotSessionFiles();
+      writeFileSync(included, "[core]\n\tsshCommand = payload\n");
+      restore();
+      expect(existsSync(included)).toBe(exists);
+      if (exists) expect(readFileSync(included, "utf8")).toBe("");
+      expect(warnings()[0]).toContain("a git config file");
+    },
+  );
+
+  test("finds included files relative to the one that names them, at any level", () => {
+    git("config", "include.path", "included.cfg");
+    git("config", "--global", "include.path", "~/home.cfg");
+    git("config", "includeIf.onbranch:later.path", "outer.cfg");
+    writeFileSync(
+      join(dir, "repo", ".git", "outer.cfg"),
+      "[include]\n\tpath = inner.cfg\n\tpath = outer.cfg\n",
+    );
+    const restore = snapshotSessionFiles();
+    const files = [
+      join(dir, "repo", ".git", "inner.cfg"),
+      join(dir, "repo", ".git", "included.cfg"),
+      join(dir, "home", "home.cfg"),
+    ];
+    files.forEach((file) => writeFileSync(file, "[a]\n\tb = c\n"));
+    restore();
+    expect(files.filter((file) => existsSync(file))).toEqual([]);
+  });
+
   test("leaves a file alone when it was not regular before", () => {
     const path = process.env.GITHUB_PATH!;
     rmSync(path);

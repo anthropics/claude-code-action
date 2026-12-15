@@ -22,6 +22,7 @@ import type {
 } from "../types";
 import type { CommentWithImages } from "../utils/image-downloader";
 import { downloadCommentImages } from "../utils/image-downloader";
+import { sanitizeTypedText } from "../utils/typed-text";
 import { retryWithBackoff } from "../../utils/retry";
 import {
   parseActorFilter,
@@ -249,6 +250,25 @@ export function extractOriginalBody(
 }
 
 /**
+ * Extracts the text that can hold the request: the comment or review that
+ * triggered the run or, for an issue or pull request event, the body.
+ */
+export function extractRequestText(
+  context: ParsedGitHubContext,
+): string | undefined {
+  if (
+    isIssueCommentEvent(context) ||
+    isPullRequestReviewCommentEvent(context)
+  ) {
+    return context.payload.comment.body;
+  } else if (isPullRequestReviewEvent(context)) {
+    return context.payload.review.body ?? undefined;
+  }
+
+  return extractOriginalBody(context) ?? undefined;
+}
+
+/**
  * Filters comments to only include those that existed in their final state before the trigger time.
  * This prevents malicious actors from editing comments after the trigger to inject harmful content.
  *
@@ -386,6 +406,8 @@ type FetchDataParams = {
   triggerTime?: string;
   originalTitle?: string;
   originalBody?: string | null;
+  /** The text that can hold the request, as typed. */
+  requestText?: string;
   includeCommentsByActor?: string;
   excludeCommentsByActor?: string;
 };
@@ -402,6 +424,11 @@ export type FetchDataResult = {
   reviewData: { nodes: GitHubReview[] } | null;
   imageUrlMap: Map<string, string>;
   triggerDisplayName?: string | null;
+  /**
+   * The text that can hold the request, as typed but without what GitHub
+   * doesn't display.
+   */
+  requestText?: string;
 };
 
 export async function fetchGitHubData({
@@ -413,6 +440,7 @@ export async function fetchGitHubData({
   triggerTime,
   originalTitle,
   originalBody,
+  requestText,
   includeCommentsByActor,
   excludeCommentsByActor,
 }: FetchDataParams): Promise<FetchDataResult> {
@@ -506,12 +534,17 @@ export async function fetchGitHubData({
       }
 
       try {
-        // Use git hash-object to compute the SHA for the current file content
-        const sha = execFileSync("git", ["hash-object", file.path], {
-          encoding: "utf-8",
-          // Its errors name the file, so they are only logged below.
-          stdio: ["ignore", "pipe", "pipe"],
-        }).trim();
+        // Use git hash-object to compute the SHA for the current file content, as it is
+        // on disk. The filters that git's config sets haven't been checked yet.
+        const sha = execFileSync(
+          "git",
+          ["hash-object", "--no-filters", "--", file.path],
+          {
+            encoding: "utf-8",
+            // Its errors name the file, so they are only logged below.
+            stdio: ["ignore", "pipe", "pipe"],
+          },
+        ).trim();
         return {
           ...file,
           sha,
@@ -661,6 +694,11 @@ export async function fetchGitHubData({
     reviewData,
     imageUrlMap,
     triggerDisplayName,
+    requestText:
+      requestText &&
+      (await sanitizeTypedText(requestText, (text) =>
+        renderMarkdown(octokits, text, repository),
+      )),
   };
 }
 
@@ -685,7 +723,7 @@ async function renderMarkdown(
   } catch (error) {
     const status = (error as { status?: number }).status;
     console.warn(
-      `GitHub couldn't render a body${status ? ` (HTTP ${status})` : ""}`,
+      `GitHub couldn't render a text${status ? ` (HTTP ${status})` : ""}`,
     );
     return undefined;
   }
