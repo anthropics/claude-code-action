@@ -1,6 +1,6 @@
 import * as core from "@actions/core";
 import { mkdirSync, symlinkSync, writeFileSync } from "fs";
-import { isAbsolute, posix, relative, resolve, sep } from "path";
+import { delimiter, isAbsolute, posix, relative, resolve, sep } from "path";
 import {
   ACCUMULATE_DELIMITER,
   parseClaudeArgsToExtraArgs,
@@ -32,6 +32,17 @@ const FILE_FLAGS = new Set([
   "settings",
   "system-prompt-file",
 ]);
+// The environment variables that name config in files.
+const FILE_VARIABLES = [
+  "CLAUDE_CONFIG_DIR",
+  "CLAUDE_CODE_MANAGED_SETTINGS_PATH",
+  "CLAUDE_CODE_PLUGIN_CACHE_DIR",
+  "CLAUDE_ENV_FILE",
+];
+const LIST_VARIABLES = [
+  "CLAUDE_CODE_PLUGIN_DIRS",
+  "CLAUDE_CODE_PLUGIN_SEED_DIR",
+];
 // Only the project's config in this directory.
 const PROJECT_FLAG = "project-config-root";
 const MARKETPLACE_FILE = ".claude-plugin/marketplace.json";
@@ -86,12 +97,12 @@ function isJson(value: string): boolean {
 }
 
 const WHOLE_REPOSITORY =
-  "The workflow takes a plugin from the whole repository, which can't come from a trusted branch on a pull request from an author without write access. Put the plugin in a subdirectory, or set restrict_untrusted_prs to false.";
+  "The workflow takes a plugin or other config from the whole repository, which can't come from a trusted branch on a pull request from an author without write access. Put the plugin or config in a subdirectory, or set restrict_untrusted_prs to false.";
 const UNCLEAR_PATH =
-  'A path in the workflow\'s inputs has ".." after another name, so it can\'t come from a trusted branch on a pull request from an author without write access. Write it without "..", or set restrict_untrusted_prs to false.';
+  'A path that the workflow names has ".." after another name, so it can\'t come from a trusted branch on a pull request from an author without write access. Write it without "..", or set restrict_untrusted_prs to false.';
 
 const OTHER_SUBMODULE =
-  "The pull request and the trusted branch have different commits of a submodule that the workflow's inputs name, so that branch's version can't be used. Bring the pull request up to date, put the files in the repository, or set restrict_untrusted_prs to false.";
+  "The pull request and the trusted branch have different commits of a submodule that the workflow names, so that branch's version can't be used. Bring the pull request up to date, put the files in the repository, or set restrict_untrusted_prs to false.";
 
 class PathError extends Error {}
 
@@ -109,7 +120,7 @@ function goesBack(path: string): boolean {
 
 type NamedPaths = { paths: string[]; marketplaces: string[] };
 
-/** The paths in this checkout that the workflow's inputs name as config. */
+/** The paths in this checkout that the workflow's inputs or environment name as config. */
 export function namedConfigPaths(claudeArgs: string): NamedPaths {
   const args = Object.entries(parseClaudeArgsToExtraArgs(claudeArgs)).flatMap(
     ([key, value]) => {
@@ -126,6 +137,12 @@ export function namedConfigPaths(claudeArgs: string): NamedPaths {
         ? [path]
         : [],
   );
+  const fromEnvironment = [
+    ...FILE_VARIABLES.map((name) => process.env[name] ?? ""),
+    ...LIST_VARIABLES.flatMap((name) =>
+      (process.env[name] ?? "").split(delimiter),
+    ),
+  ];
   const toPaths = (values: string[]): string[] =>
     values
       .map((value) => value.trim())
@@ -136,7 +153,11 @@ export function namedConfigPaths(claudeArgs: string): NamedPaths {
         return path === undefined ? [] : [path];
       });
   return {
-    paths: toPaths([process.env.INPUT_SETTINGS ?? "", ...fromArgs]),
+    paths: toPaths([
+      process.env.INPUT_SETTINGS ?? "",
+      ...fromEnvironment,
+      ...fromArgs,
+    ]),
     marketplaces: toPaths(
       (process.env.INPUT_PLUGIN_MARKETPLACES ?? "")
         .split("\n")
@@ -145,11 +166,24 @@ export function namedConfigPaths(claudeArgs: string): NamedPaths {
   };
 }
 
+/**
+ * Stops a run that would start Claude in a worktree on a pull request from an author
+ * without write access. The action only restores config in the checkout it was given.
+ */
+export function refuseWorktree(claudeArgs: string): void {
+  const flags = Object.keys(parseClaudeArgsToExtraArgs(claudeArgs));
+  if (flags.some((flag) => /^worktree(=|$)/.test(flag))) {
+    throw new Error(
+      "claude_args has --worktree, which can't be used on a pull request from an author without write access, because the trusted branch's config isn't restored in a worktree. Remove it, or set restrict_untrusted_prs to false.",
+    );
+  }
+}
+
 type RestoredPaths = { replaced: string[]; denyRules: string[] };
 
 /**
  * On a pull request from an author without write access, takes the files that the
- * workflow's inputs name from the base branch. Links are restored but not followed. Only
+ * workflow names from the base branch. Links are restored but not followed. Only
  * files that the pull request changes, or whose .gitattributes it changes, are replaced,
  * so what an earlier step created or changed stays. restoreConfigFromBase must run
  * first, because it fetches the base branch. Like it, this changes the working tree and
@@ -176,12 +210,12 @@ export function restoreConfigPathsFromBase(
       `Could not replace config files (${code ?? `exit code ${status ?? "unknown"}`})`,
     );
     throw new Error(
-      "Could not use the trusted branch's version of the files that the workflow's inputs name",
+      "Could not use the trusted branch's version of the files that the workflow names",
     );
   }
   if (restored.replaced.length > 0) {
     core.warning(
-      `The pull request and ${baseBranch} differ in files that the workflow's inputs name (${restored.replaced.join(", ")}), so that branch's version is used and Claude can't edit it. See docs/security.md.`,
+      `The pull request and ${baseBranch} differ in files that the workflow names (${restored.replaced.join(", ")}), so that branch's version is used and Claude can't edit it. See docs/security.md.`,
     );
   }
   return restored;

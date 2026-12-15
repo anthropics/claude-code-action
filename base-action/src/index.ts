@@ -8,6 +8,7 @@ import { setupClaudeCodeSettings } from "./setup-claude-code-settings";
 import { validateEnvironmentVariables } from "./validate-env";
 import { installPlugins } from "./install-plugins";
 import { onCancel } from "./cancel";
+import { findProgramsOnPathOnly } from "./program-lookup";
 import { readPrivateEnv } from "./private-env";
 import { denyReadRules } from "./rule-path";
 import { escapeConsoleOutput } from "./log";
@@ -28,6 +29,7 @@ async function run() {
     ],
     () => isFinishing,
   );
+  findProgramsOnPathOnly();
   try {
     // When workload identity federation is configured, fetch the GitHub OIDC
     // identity token and expose it to the CLI before validating auth env vars.

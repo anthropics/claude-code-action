@@ -17,8 +17,9 @@ import {
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { join, resolve } from "path";
 import {
+  actionDenyRules,
   clearSessionState,
   disableGitPrograms,
   hideGitTokens,
@@ -695,6 +696,45 @@ describe("session guard", () => {
     expect(process.env.GIT_CONFIG_KEY_0).toBe("user.name");
     expect(process.env.GIT_CONFIG_KEY_1).toBe("core.fsmonitor");
     expect(process.env.GIT_CONFIG_KEY_2).toBe("core.hooksPath");
+  });
+
+  describe("actionDenyRules", () => {
+    test("covers the action's directory", () => {
+      process.env.GITHUB_ACTION_PATH = "/runner/_actions/o/a/v1 [x]";
+      expect(actionDenyRules()).toEqual([
+        "Edit(//runner/_actions/o/a/v1 \\[x\\]/**)",
+      ]);
+    });
+
+    test("covers only the action's records if the workspace has the action", () => {
+      for (const path of [`${process.cwd()}/./`, "ci/action"]) {
+        process.env.GITHUB_ACTION_PATH = path;
+        const scripts = join(resolve(path), "scripts");
+        expect(actionDenyRules()).toEqual([
+          `Edit(/${scripts}/.push-branch)`,
+          `Edit(/${scripts}/.no-hooks)`,
+          `Edit(/${scripts}/.git-repo)`,
+          `Edit(/${scripts}/.restored-paths)`,
+          `Edit(/${scripts}/.lfs-config)`,
+        ]);
+      }
+    });
+
+    test("finds that the workspace has the action when a link leads there", () => {
+      mkdirSync("ci/action", { recursive: true });
+      symlinkSync(process.cwd(), join(dir, "link"));
+      process.env.GITHUB_ACTION_PATH = join(dir, "link/ci/action");
+      const rules = actionDenyRules();
+      expect(rules).toContain(
+        `Edit(/${process.cwd()}/ci/action/scripts/.push-branch)`,
+      );
+      expect(rules.filter((rule) => rule.includes("**"))).toEqual([]);
+    });
+
+    test("is empty without an action", () => {
+      delete process.env.GITHUB_ACTION_PATH;
+      expect(actionDenyRules()).toEqual([]);
+    });
   });
 
   describe("mixHomeDenyRules", () => {

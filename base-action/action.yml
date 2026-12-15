@@ -132,8 +132,10 @@ runs:
       run: |
         echo "Using custom Bun executable: $PATH_TO_BUN_EXECUTABLE"
         # Add the directory containing the custom executable to PATH
-        BUN_DIR=$(dirname "$PATH_TO_BUN_EXECUTABLE")
-        echo "$BUN_DIR" >> "$GITHUB_PATH"
+        # A bare name is found on PATH already, and its directory would be the checkout.
+        case "$PATH_TO_BUN_EXECUTABLE" in
+          */* | *\\*) dirname "$PATH_TO_BUN_EXECUTABLE" >> "$GITHUB_PATH" ;;
+        esac
 
     - name: Install Dependencies
       shell: bash
@@ -170,8 +172,10 @@ runs:
         else
           echo "Using custom Claude Code executable: $PATH_TO_CLAUDE_CODE_EXECUTABLE"
           # Add the directory containing the custom executable to PATH
-          CLAUDE_DIR=$(dirname "$PATH_TO_CLAUDE_CODE_EXECUTABLE")
-          echo "$CLAUDE_DIR" >> "$GITHUB_PATH"
+          # A bare name is found on PATH already, and its directory would be the checkout.
+          case "$PATH_TO_CLAUDE_CODE_EXECUTABLE" in
+            */* | *\\*) dirname "$PATH_TO_CLAUDE_CODE_EXECUTABLE" >> "$GITHUB_PATH" ;;
+          esac
         fi
 
     - name: Run Claude Code Action

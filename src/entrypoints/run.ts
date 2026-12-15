@@ -7,7 +7,7 @@
  */
 
 import * as core from "@actions/core";
-import { dirname } from "path";
+import { delimiter, dirname, resolve } from "path";
 import { spawn } from "child_process";
 import { appendFile } from "fs/promises";
 import { existsSync, readFileSync } from "fs";
@@ -41,9 +41,11 @@ import {
   isModeration,
 } from "../github/validation/trigger";
 import {
+  actionDenyRules,
   clearSessionState,
   disableGitPrograms,
   hideGitTokens,
+  isSameOrInside,
   mixHomeDenyRules,
   pinRestoredPaths,
   prepareGitForSession,
@@ -63,6 +65,7 @@ import {
 } from "../github/operations/tool-config";
 import {
   namedConfigPaths,
+  refuseWorktree,
   restoreConfigPathsFromBase,
 } from "../github/operations/config-paths";
 import { validateBranchName } from "../github/operations/branch";
@@ -82,6 +85,7 @@ import { installPlugins } from "../../base-action/src/install-plugins";
 import { preparePrompt } from "../../base-action/src/prepare-prompt";
 import { onCancel } from "../../base-action/src/cancel";
 import { GITHUB_SERVER_URL } from "../github/api/config";
+import { findProgramsOnPathOnly } from "../../base-action/src/program-lookup";
 import { escapeConsoleOutput } from "../../base-action/src/log";
 import { readPrivateEnv } from "../../base-action/src/private-env";
 import { signingKeyDenyRules } from "../github/operations/git-config";
@@ -100,7 +104,7 @@ export function buildInstallCommand(version: string): string {
  * Install Claude Code CLI, handling retry logic and custom executable paths.
  * Returns the absolute path to the claude executable.
  */
-async function installClaudeCode(): Promise<string> {
+export async function installClaudeCode(): Promise<string> {
   const customExecutable = process.env.PATH_TO_CLAUDE_CODE_EXECUTABLE;
   if (customExecutable) {
     if (/[\x00-\x1f\x7f]/.test(customExecutable)) {
@@ -109,6 +113,11 @@ async function installClaudeCode(): Promise<string> {
       );
     }
     console.log(`Using custom Claude Code executable: ${customExecutable}`);
+    // A directory in the checkout stays off PATH. For a bare name, that would be the
+    // checkout itself, though the name is found on PATH already.
+    if (isSameOrInside(resolve(customExecutable), process.cwd())) {
+      return customExecutable;
+    }
     const claudeDir = dirname(customExecutable);
     // Add to PATH by appending to GITHUB_PATH
     const githubPath = process.env.GITHUB_PATH;
@@ -116,7 +125,7 @@ async function installClaudeCode(): Promise<string> {
       await appendFile(githubPath, `${claudeDir}\n`);
     }
     // Also add to current process PATH
-    process.env.PATH = `${claudeDir}:${process.env.PATH}`;
+    process.env.PATH = `${claudeDir}${delimiter}${process.env.PATH}`;
     return customExecutable;
   }
 
@@ -145,7 +154,7 @@ async function installClaudeCode(): Promise<string> {
       if (githubPath) {
         await appendFile(githubPath, `${homeBin}\n`);
       }
-      process.env.PATH = `${homeBin}:${process.env.PATH}`;
+      process.env.PATH = `${homeBin}${delimiter}${process.env.PATH}`;
       return `${homeBin}/claude`;
     } catch (error) {
       if (attempt === 3) {
@@ -196,6 +205,8 @@ const FORK_REFUSED =
 async function run() {
   // Bun has read this by now, and it's only for the action's own scripts
   delete process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH;
+
+  findProgramsOnPathOnly();
 
   let githubToken: string | undefined;
   let commentId: number | undefined;
@@ -319,17 +330,21 @@ async function run() {
       return;
     }
 
-    const botActorAllowed = await checkBotActorPullRequestAuthor(
-      octokit.rest,
-      context,
-      context.inputs.allowedNonWriteUsers,
-      !!process.env.OVERRIDE_GITHUB_TOKEN,
-    );
-    if (!botActorAllowed) {
-      throw new Error(
-        "A bot acted on this pull request, but its author does not have write access",
+    const { rest } = octokit;
+    const checkAuthorForBot = async (context: GitHubContext) => {
+      const isAllowed = await checkBotActorPullRequestAuthor(
+        rest,
+        context,
+        context.inputs.allowedNonWriteUsers,
+        !!process.env.OVERRIDE_GITHUB_TOKEN,
       );
-    }
+      if (!isAllowed) {
+        throw new Error(
+          "A bot acted on this pull request, but its author does not have write access",
+        );
+      }
+    };
+    if (isPullRequestEvent(context)) await checkAuthorForBot(context);
 
     // Before the action checks anything out
     if (
@@ -341,6 +356,9 @@ async function run() {
       core.warning(FORK_REFUSED);
       return;
     }
+
+    // Bots comment on and review refused forks too, and those runs are only skipped.
+    if (!isPullRequestEvent(context)) await checkAuthorForBot(context);
 
     // Run prepare
     // Commands that run checkout code are denied on PRs from authors without write
@@ -369,6 +387,7 @@ async function run() {
     commentId = prepareResult.commentId;
     claudeBranch = prepareResult.branchInfo.claudeBranch;
     baseBranch = prepareResult.branchInfo.baseBranch;
+    if (hooksOff) refuseWorktree(prepareResult.claudeArgs);
     // Tag mode sets claudeBranch only when it branched from the base instead of
     // checking out the PR's head, as for a closed or merged PR.
     const checkedOutPrHead = modeName !== "tag" || !claudeBranch;
@@ -484,6 +503,7 @@ async function run() {
     const disallowedTools = [
       ...mixHomeDenyRules(),
       ...tokenFileDenyRules(workloadIdentity?.tokenFile),
+      ...actionDenyRules(),
       ...(isUntrustedCheckout
         ? [
             ...untrustedPrDisallowedTools,

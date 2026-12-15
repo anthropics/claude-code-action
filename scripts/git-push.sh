@@ -49,5 +49,33 @@ case "$2" in
     ;;
 esac
 
+# Prints the digest of the .lfsconfig that Git LFS reads, as lfs-config.ts does.
+lfs_config_digest() {
+  local file="${work_tree:-.}/.lfsconfig" object
+  if [[ -L "$file" || ( -e "$file" && ! -f "$file" ) ]]; then
+    echo other
+  elif [[ -e "$file" ]]; then
+    git "${git_args[@]}" hash-object --stdin <"$file"
+  else
+    for object in :.lfsconfig HEAD:.lfsconfig; do
+      if git "${git_args[@]}" cat-file -e "$object" 2>/dev/null; then
+        git "${git_args[@]}" cat-file blob "$object" | git "${git_args[@]}" hash-object --stdin
+        return
+      fi
+    done
+    echo none
+  fi
+}
+
+# Git LFS's hook uploads to the server that .lfsconfig names, so skip the upload unless
+# that is as the action recorded it before the session.
+if [[ -e "$script_dir/.lfs-config" ]]; then
+  now="$(lfs_config_digest)" || now=other
+  if [[ "$now" == other || "$now" != "$(<"$script_dir/.lfs-config")" ]]; then
+    export GIT_LFS_SKIP_PUSH=1
+    echo "Note: .lfsconfig changed in this session, so Git LFS files are not uploaded" >&2
+  fi
+fi
+
 # The full refspec fixes the target, whatever HEAD points at, and can't be forced.
 exec git "${git_args[@]}" push origin "$SOURCE:refs/heads/$BRANCH"
