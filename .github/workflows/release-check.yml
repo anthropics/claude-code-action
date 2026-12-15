@@ -161,12 +161,21 @@ jobs:
           nohup bun "$RUNNER_TEMP/server.ts" > "$RUNNER_TEMP/server.log" 2>&1 &
           for _ in $(seq 20); do curl -s http://127.0.0.1:8787/ && break; sleep 1; done
 
+      # The action can't install Claude Code on Windows, so a workflow there brings its own
+      - name: Install Claude Code on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & ([scriptblock]::Create((irm https://claude.ai/install.ps1))) 2.1.347
+          "CLAUDE_EXE=$env:USERPROFILE\.local\bin\claude.exe" >> $env:GITHUB_ENV
+
       - name: Run the last release
         if: matrix.version == 'last-release'
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           github_token: ${{ github.token }}
           anthropic_api_key: not-a-key
+          path_to_claude_code_executable: ${{ env.CLAUDE_EXE }}
           prompt: Release check
           claude_args: --allowedTools Bash
 
@@ -176,6 +185,7 @@ jobs:
         with:
           github_token: ${{ github.token }}
           anthropic_api_key: not-a-key
+          path_to_claude_code_executable: ${{ env.CLAUDE_EXE }}
           prompt: Release check
           claude_args: --allowedTools Bash
 
