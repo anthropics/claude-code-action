@@ -16,11 +16,12 @@ function isJson(value: string): boolean {
   }
 }
 
-// A wrapper can run Claude Code as another user or in a container, where it can't read the
-// action's files. Where people without write access can start runs, it has to.
-const mayNotReadFiles = () =>
-  !!process.env.INPUT_PATH_TO_CLAUDE_CODE_EXECUTABLE &&
-  !process.env.ALLOWED_NON_WRITE_USERS;
+const hasCustomExecutable = () =>
+  !!process.env.INPUT_PATH_TO_CLAUDE_CODE_EXECUTABLE;
+
+// Text from people without write access can reach these runs
+const isOpenToOthers = () =>
+  !!process.env.ALLOWED_NON_WRITE_USERS || !!process.env.ALLOWED_BOTS;
 
 /**
  * Moves the configuration of MCP servers, which can hold tokens, out of Claude Code's
@@ -30,7 +31,10 @@ export function moveMcpConfigToFile(extraArgs: ExtraArgs | undefined): {
   extraArgs: ExtraArgs | undefined;
   remove: () => void;
 } {
-  if (!extraArgs || mayNotReadFiles()) return { extraArgs, remove: () => {} };
+  // A wrapper can run Claude Code as another user or in a container, where it can't read
+  // the action's files.
+  const mustStay = hasCustomExecutable() && !isOpenToOthers();
+  if (!extraArgs || mustStay) return { extraArgs, remove: () => {} };
 
   let directory: string | undefined;
   const remove = () => {
@@ -64,6 +68,11 @@ export function moveMcpConfigToFile(extraArgs: ExtraArgs | undefined): {
         ? [`${FLAG}=${toFile(flag.slice(FLAG.length + 1))}`, value]
         : [flag, value];
     });
+    if (directory && hasCustomExecutable()) {
+      core.warning(
+        "With allowed_non_write_users or allowed_bots, the executable in path_to_claude_code_executable has to be able to read the MCP config from a file in RUNNER_TEMP. If it runs Claude Code as another user or in a container, MCP servers may not start.",
+      );
+    }
     return { extraArgs: Object.fromEntries(entries), remove };
   } catch {
     remove();

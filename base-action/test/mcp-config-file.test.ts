@@ -18,6 +18,7 @@ describe("moveMcpConfigToFile", () => {
     process.env.RUNNER_TEMP = temp;
     delete process.env.INPUT_PATH_TO_CLAUDE_CODE_EXECUTABLE;
     delete process.env.ALLOWED_NON_WRITE_USERS;
+    delete process.env.ALLOWED_BOTS;
   });
 
   afterEach(() => {
@@ -71,10 +72,13 @@ describe("moveMcpConfigToFile", () => {
     const args = { "mcp-config": CONFIG };
     expect(moveMcpConfigToFile(args).extraArgs).toEqual(args);
 
-    process.env.ALLOWED_NON_WRITE_USERS = "*";
-    const { extraArgs, remove } = moveMcpConfigToFile(args);
-    expect(extraArgs).not.toEqual(args);
-    remove();
+    for (const name of ["ALLOWED_NON_WRITE_USERS", "ALLOWED_BOTS"]) {
+      process.env[name] = "*";
+      const { extraArgs, remove } = moveMcpConfigToFile(args);
+      expect(extraArgs).not.toEqual(args);
+      remove();
+      delete process.env[name];
+    }
   });
 
   test("leaves it where the file can't be written", () => {
