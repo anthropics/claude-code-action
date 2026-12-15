@@ -17,6 +17,7 @@ import {
 } from "fs";
 import { homedir } from "os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
+import { toRulePath } from "../../../base-action/src/rule-path";
 import { includedConfigFiles, listGitConfig } from "./git-programs";
 
 // The action itself writes to some after the session. A session may write to one that
@@ -148,17 +149,6 @@ function holdsWorkspace(directory: string): boolean {
   const path = relative(resolved, process.cwd());
   // On Windows, the path to another drive is absolute.
   return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-}
-
-/** The form that Claude Code's permission rules take for an absolute path. */
-function toRulePath(directory: string): string {
-  const path =
-    sep === "\\"
-      ? directory
-          .replaceAll("\\", "/")
-          .replace(/^([a-z]):/i, (_, drive) => `/${drive.toLowerCase()}`)
-      : directory;
-  return `/${path.replace(/[\\*?[\]]/g, "\\$&")}`;
 }
 
 /**
