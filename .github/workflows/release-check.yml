@@ -80,7 +80,7 @@ jobs:
 
       - name: Run the action
         id: claude
-        uses: anthropics/claude-code-action@492f68a8711f569f6f4c47a2005292a1bd48bdcd
+        uses: anthropics/claude-code-action@fdd6721507d6e494fa2d9b1a5e30e4a59f1b3183
         with:
           github_token: ${{ github.token }}
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -155,7 +155,7 @@ jobs:
         run: |
           git clone -q "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/action"
           cd "$RUNNER_TEMP/action"
-          git checkout -q 492f68a8711f569f6f4c47a2005292a1bd48bdcd
+          git checkout -q fdd6721507d6e494fa2d9b1a5e30e4a59f1b3183
           bun install --production
           yq '.runs.steps[] | select(.id == "run") | .run' action.yml > "$RUNNER_TEMP/run.sh"
           repo="repos/$GITHUB_REPOSITORY"
@@ -288,7 +288,7 @@ jobs:
 
       - name: Run main
         if: matrix.version == 'main'
-        uses: anthropics/claude-code-action@492f68a8711f569f6f4c47a2005292a1bd48bdcd
+        uses: anthropics/claude-code-action@fdd6721507d6e494fa2d9b1a5e30e4a59f1b3183
         with:
           github_token: ${{ github.token }}
           anthropic_api_key: not-a-key
