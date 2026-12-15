@@ -74,11 +74,13 @@ jobs:
 
       - name: Note the branch's commit
         id: before
-        run: echo "sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)" >> "$GITHUB_OUTPUT"
+          git config --list --show-scope --name-only | sort > "$RUNNER_TEMP/settings-before.txt"
 
       - name: Run the action
         id: claude
-        uses: anthropics/claude-code-action@5b27949b83c90bc9bbe0aacd3d0c41499309e5c7
+        uses: anthropics/claude-code-action@d93a93c3fa84a41abc77c61031cbdaebb7ea3995
         with:
           github_token: ${{ github.token }}
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -114,6 +116,8 @@ jobs:
       - name: Check that a later step can still push
         if: always()
         run: |
+          git status --short
+          git config --list --show-scope --name-only | sort | diff "$RUNNER_TEMP/settings-before.txt" - || echo "Settings differ from before the run, see above"
           git fetch -q origin "$BRANCH"
           git -c user.name=release-check -c user.email=release-check@users.noreply.github.com -c commit.gpgsign=false \
             commit-tree -p FETCH_HEAD -m "Release check: push from a later step" "FETCH_HEAD^{tree}" > "$RUNNER_TEMP/sha"
@@ -140,12 +144,16 @@ jobs:
       - name: Get the action and make the comment's event
         env:
           TEXT: |
-            @claude Append one line to `release-check.md` in the repository root that reads exactly `mention`.
-            Commit only that file with the message "Release check", and push it to the branch of this pull request. Do nothing else.
+            @claude Please make **one** small change:
+
+            - Append one line to `release-check.md` in the repository root that reads exactly `mention`.
+            - Commit only that file with the message "Release check", and push it to the branch of [this pull request](https://github.com/anthropics/claude-code-action/pull/2175).
+
+            Do nothing else.
         run: |
           git clone -q "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/action"
           cd "$RUNNER_TEMP/action"
-          git checkout -q 5b27949b83c90bc9bbe0aacd3d0c41499309e5c7
+          git checkout -q d93a93c3fa84a41abc77c61031cbdaebb7ea3995
           bun install --production
           yq '.runs.steps[] | select(.id == "run") | .run' action.yml > "$RUNNER_TEMP/run.sh"
           repo="repos/$GITHUB_REPOSITORY"
@@ -179,6 +187,13 @@ jobs:
           export GITHUB_EVENT_NAME=issue_comment GITHUB_EVENT_PATH="$RUNNER_TEMP/event.json" GITHUB_REF=refs/heads/main
           unset GITHUB_HEAD_REF GITHUB_BASE_REF
           bash --noprofile --norc -e -o pipefail "$RUNNER_TEMP/run.sh"
+
+      - name: Check that the request is the comment's text as typed
+        if: always()
+        run: |
+          jq -rj '.comment.body | sub("^@claude\\s*"; "") | sub("\\s*$"; "")' "$RUNNER_TEMP/event.json" > "$RUNNER_TEMP/expected.txt"
+          test -s "$RUNNER_TEMP/expected.txt"
+          diff "$RUNNER_TEMP/expected.txt" "$RUNNER_TEMP/claude-prompts/claude-user-request.txt"
 
       - name: Check the commit
         if: always()
@@ -249,7 +264,7 @@ jobs:
 
       - name: Run main
         if: matrix.version == 'main'
-        uses: anthropics/claude-code-action@5b27949b83c90bc9bbe0aacd3d0c41499309e5c7
+        uses: anthropics/claude-code-action@d93a93c3fa84a41abc77c61031cbdaebb7ea3995
         with:
           github_token: ${{ github.token }}
           anthropic_api_key: not-a-key
