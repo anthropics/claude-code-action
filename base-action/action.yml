@@ -193,11 +193,20 @@ runs:
         # The eval keeps such a shell from failing on the syntax.
         private_env=(ACTIONS_ID_TOKEN_REQUEST_TOKEN)
         open_pipe='exec 3< <(for name in "${private_env[@]}"; do printf "%s=%s\0" "$name" "${!name}"; done)'
+        can_use_pipe() (
+          unset "${private_env[@]}"
+          private_env=(ACTION_PRIVATE_ENV_CHECK)
+          ACTION_PRIVATE_ENV_CHECK=pipe-works
+          eval "$open_pipe" || exit 1
+          [ -n "$INPUT_PATH_TO_BUN_EXECUTABLE" ] || exit 0
+          # Not $(...), which would wait for what a wrapper leaves running
+          result="${RUNNER_TEMP:?}/claude-pipe-check"
+          ACTION_PRIVATE_ENV_FD=3 bun run ${GITHUB_ACTION_PATH}/src/check-private-env.ts >"$result"
+          grep -q pipe-works "$result"
+        )
         if [ "$RUNNER_OS" = "Windows" ]; then
           :
-        elif (eval "$open_pipe") 2>/dev/null &&
-          { [ -z "$INPUT_PATH_TO_BUN_EXECUTABLE" ] ||
-            printf 'ACTION_PRIVATE_ENV_CHECK=1\0' | ACTION_PRIVATE_ENV_FD=3 bun run ${GITHUB_ACTION_PATH}/src/check-private-env.ts 3<&0 >/dev/null 2>&1; }; then
+        elif can_use_pipe 2>/dev/null; then
           eval "$open_pipe"
           unset "${private_env[@]}"
           export ACTION_PRIVATE_ENV_FD=3

@@ -101,7 +101,9 @@ describe("action metadata", () => {
     const commands = readMetadata("action.yml")
       .replace(/\\\n\s*/g, "")
       .split("\n")
-      .filter((line) => / run \$\{GITHUB_ACTION_PATH\}\//.test(line));
+      .filter((line) =>
+        /\$\{GITHUB_ACTION_PATH\}\/(base-action\/)?src\//.test(line),
+      );
 
     expect(commands).toHaveLength(3);
     for (const command of commands) {

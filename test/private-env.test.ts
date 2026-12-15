@@ -39,7 +39,7 @@ describe.skipIf(process.platform === "win32")("private environment", () => {
   const useBun = (first: string) =>
     writeFileSync(
       join(dir, "bun"),
-      `#!/bin/bash\n${first}\nexec '${process.execPath}' "$@"\n`,
+      `#!/bin/bash\n${first}\n'${process.execPath}' "$@"\n`,
       { mode: 0o755 },
     );
 
@@ -68,6 +68,7 @@ describe.skipIf(process.platform === "win32")("private environment", () => {
           PATH: `${dir}:${process.env.PATH}`,
           GITHUB_ACTION_PATH: dirname(join(import.meta.dir, action)),
           RUNNER_OS: os,
+          RUNNER_TEMP: dir,
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: "the-secret=",
           ALL_INPUTS: `{\n"a": "${"x".repeat(100_000)}"}`,
           ...env,
@@ -92,14 +93,20 @@ describe.skipIf(process.platform === "win32")("private environment", () => {
     });
 
     test(`${action} keeps it out with a wrapper that leaves the pipe open`, () => {
+      // It also reads its input, and looks for what it shouldn't get.
+      useBun(`cat >/dev/null; env >> '${join(dir, "log")}'`);
       const result = run(action, "Linux", wrapped);
       expect(result.value).toBe("the-secret=");
       expect(result.exposed).toBe(false);
       expect(result.hasWarning).toBe(false);
+      expect(readFileSync(join(dir, "log"), "utf8")).not.toContain(
+        "the-secret",
+      );
     });
 
     for (const [name, code] of [
       ["wrapper closes the pipe", "exec 3<&-"],
+      ["wrapper hides that Bun failed", "exec 3<&-; trap 'exit 0' EXIT"],
       ["wrapper drops other variables", "unset ACTION_PRIVATE_ENV_FD"],
     ]) {
       test(`${action} starts Bun where a ${name}`, () => {
@@ -119,6 +126,12 @@ describe.skipIf(process.platform === "win32")("private environment", () => {
       expect(result.hasWarning).toBe(true);
     });
   }
+
+  test("stops instead where people without write access can start runs", () => {
+    useBun("exec 3<&-");
+    const env = { ...wrapped, ALLOWED_NON_WRITE_USERS: "*" };
+    expect(() => run("../action.yml", "Linux", env)).toThrow();
+  });
 
   test("is left as it is on Windows", () => {
     expect(run("../base-action/action.yml", "Windows").value).toBe(
