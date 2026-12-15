@@ -4,11 +4,12 @@
 // that it mentions with @. The text can quote other people, who may have hidden or
 // disarmed such things in it, so the request keeps to these rules:
 //
-// 1. It is one piece of the text exactly as typed, apart from its line endings. Nothing
-//    is decoded or taken out of it, because that could turn text that does nothing into
-//    a command or a mention.
-// 2. GitHub's page shows all of it, and shows the trigger phrase before it as the
-//    person's own words: not in a quote, in code, in a folded section or the like.
+// 1. It is everything after the first trigger phrase, exactly as typed apart from its line
+//    endings and tokens, which are redacted. Nothing is decoded or taken out of it, because that could turn text that does
+//    nothing into a command or a mention. It starts and ends nowhere else, because a later
+//    phrase or the end of a part that is hidden can be somebody else's.
+// 2. GitHub's page shows all of it, and shows the phrase as the person's own words: not in
+//    a quote, in code, in a folded section or the like.
 //
 // What the page shows is compared with the text character by character. Whatever the
 // comparison doesn't know counts as not shown, so it needs no list of ways to hide text.
@@ -43,89 +44,95 @@ export type TypedText = {
   quotedMentions: string[];
 };
 
-// More phrases than this are not looked at.
-const MAX_PHRASES = 50;
+/** Where the first trigger phrase in a text is, wherever it is: also in a word or a quote. */
+export function findPhrase(
+  text: string,
+  phrase: string,
+): { start: number; end: number } | undefined {
+  if (!phrase) return undefined;
+  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(escaped, "i").exec(text);
+  return match
+    ? { start: match.index, end: match.index + match[0].length }
+    : undefined;
+}
 
-/**
- * Reads the text that `phrase` is in. A bot can pass on other people's text in its own
- * without a quote, so in a bot's text only the very first phrase counts.
- */
 export async function readTypedText(
   text: string,
   phrase: string,
   render: Render,
-  isFromBot = false,
 ): Promise<TypedText> {
   // It ends a line for GitHub, but Claude Code sees the next line as the same one.
   const hasLoneReturn = /\r(?!\n)/.test(text);
   text = text.replace(/\r\n?/g, "\n");
-  const phrases = findPhrases(text, phrase);
-  // Such as in the name of another bot
-  const isFirst =
-    text.toLowerCase().indexOf(phrase.toLowerCase()) + phrase.length ===
-    phrases[0]?.end;
-  const canHaveRequest = !hasLoneReturn && (!isFromBot || isFirst);
-  const first = phrases.find(({ isByItself }) => isByItself);
-  const typed = first && trimmed(text, first.end, text.length);
-  const hasRequest = !!typed;
+  const found = findPhrase(text, phrase);
+  const typed = found ? trimmed(text.slice(found.end)) : "";
+  // \s has U+FEFF, which can't be seen. The rest is as in checkContainsTrigger.
+  const isByItself =
+    !!found &&
+    /(?:^|[^\S\uFEFF])$/.test(text.slice(0, found.start)) &&
+    /^(?:$|[^\S\uFEFF]|[.,!?;:])/.test(text.slice(found.end));
+  // Markup can end a quote before its last line.
+  const isQuoted =
+    !!found &&
+    QUOTED_LINE.test(
+      text.slice(text.lastIndexOf("\n", found.start) + 1, found.start),
+    );
+  // These can have the page show the text backwards.
+  const isOverridden = /[\u202D\u202E]/.test(text);
+  const canBeUsed =
+    !!typed && isByItself && !isQuoted && !hasLoneReturn && !isOverridden;
   if (isPlain(text)) {
     return {
       isRendered: true,
       isShown: true,
-      hasRequest,
-      request: (phrases[0] === first && canHaveRequest && typed) || undefined,
+      hasRequest: !!typed,
+      request: canBeUsed ? typed : undefined,
       quotedMentions: [],
     };
   }
 
-  const name = `x${randomBytes(8).toString("hex")}x`;
-  // A mark after each phrase finds the same one on the page.
-  const marked = phrases.reduceRight(
-    (marked, { end }, i) =>
-      `${marked.slice(0, end)}${name}${i}x${marked.slice(end)}`,
-    text,
-  );
+  // A mark after the phrase finds the same one on the page.
+  const mark = `x${randomBytes(8).toString("hex")}x`;
   const [html, markedHtml] = await Promise.all([
     render(text),
-    hasRequest && canHaveRequest ? render(marked) : undefined,
+    canBeUsed
+      ? render(`${text.slice(0, found.end)}${mark}${text.slice(found.end)}`)
+      : undefined,
   ]);
-  if (html === undefined) {
-    return {
-      isRendered: false,
-      isShown: false,
-      hasRequest,
-      request: undefined,
-      quotedMentions: [],
-    };
-  }
-  const page = readPage(html);
-  const found =
-    markedHtml === undefined
-      ? undefined
-      : findRequest(text, phrases, page, readPage(markedHtml), name, isFromBot);
-  const isWhole =
-    found?.shownEnd === undefined || (await endsPage(found.shownEnd));
-  const isShown = compare(text, 0, page, 0).end === text.length;
+  const page = html === undefined ? undefined : readPage(html);
+  const isRendered = !!page && !(canBeUsed && markedHtml === undefined);
+  const position =
+    page && markedHtml !== undefined
+      ? positionOf(mark, readPage(markedHtml), page)
+      : undefined;
+  const shown =
+    page && position !== undefined
+      ? compare(text, found!.end, page, position)
+      : undefined;
   return {
-    isRendered: true,
-    isShown,
-    hasRequest,
-    request: isWhole ? found?.request : undefined,
-    quotedMentions: found?.quotedMentions ?? [],
+    isRendered,
+    isShown: !!page && compare(text, 0, page, 0).end === text.length,
+    hasRequest: !!typed,
+    request: shown?.end === text.length ? typed : undefined,
+    quotedMentions: shown?.quotedMentions ?? [],
   };
+}
 
-  /**
-   * Whether what comes before `end` in the text is the last that the page shows, rather
-   * than the same words further on.
-   */
-  async function endsPage(end: number): Promise<boolean> {
-    const mark = `${name}e`;
-    // After a space, so that GitHub still shortens a link before it.
-    const html = await render(
-      `${text.slice(0, end)} ${mark}${text.slice(end)}`,
-    );
-    return html !== undefined && readPage(html).text === page.text + mark;
-  }
+/** Where the mark is on the page, unless it is set apart there or changed something else. */
+function positionOf(
+  mark: string,
+  markedPage: Page,
+  page: Page,
+): number | undefined {
+  const position = markedPage.text.indexOf(mark);
+  if (position < 0 || markedPage.isApart[position]) return undefined;
+  const unmarked = markedPage.text.replace(mark, "");
+  // GitHub writes a person's name as they do, but not with a mark after it.
+  return unmarked.length === page.text.length &&
+    unmarked.toLowerCase() === page.text.toLowerCase()
+    ? position
+    : undefined;
 }
 
 /**
@@ -142,118 +149,11 @@ function isPlain(text: string): boolean {
   );
 }
 
-/** Where a trigger phrase ends, and whether it starts a run, as in checkContainsTrigger. */
-type Phrase = { end: number; isByItself: boolean };
-
-function findPhrases(text: string, phrase: string): Phrase[] {
-  if (!phrase) return [];
-  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const phrases: Phrase[] = [];
-  for (const { 0: match, index } of text.matchAll(
-    new RegExp(`(?<!\\w)${escaped}(?![\\w-]|['’]s\\b)`, "gi"),
-  )) {
-    const end = index + match.length;
-    // \s has U+FEFF, which can't be seen.
-    const isByItself =
-      /^(?:[^\S\uFEFF])?$/.test(
-        text.slice(index - 1 < 0 ? 0 : index - 1, index),
-      ) && /^(?:[^\S\uFEFF]|[.,!?;:])?$/.test(text.slice(end, end + 1));
-    phrases.push({ end, isByItself });
-    if (phrases.length === MAX_PHRASES) break;
-  }
-  return phrases;
-}
-
-type Found = {
-  request: string;
-  quotedMentions: string[];
-  /** If hidden text follows the request, right after its last character that is shown. */
-  shownEnd?: number;
-};
-
-function findRequest(
-  text: string,
-  phrases: Phrase[],
-  page: Page,
-  markedPage: Page,
-  name: string,
-  isFromBot: boolean,
-): Found | undefined {
-  const mark = new RegExp(`${name}(\\d+)x`, "g");
-  // If the marks changed anything else, they tell nothing about the page.
-  // GitHub writes a person's name as they do, but not with a mark after it.
-  const unmarked = markedPage.text.replace(mark, "");
-  if (
-    unmarked.length !== page.text.length ||
-    unmarked.toLowerCase() !== page.text.toLowerCase()
-  ) {
-    return undefined;
-  }
-
-  let marksBefore = 0;
-  const places = new Map<number, { position: number; isApart: boolean }>();
-  for (const { 0: match, 1: i, index } of markedPage.text.matchAll(mark)) {
-    places.set(Number(i), {
-      position: index - marksBefore,
-      isApart: markedPage.isApart[index]!,
-    });
-    marksBefore += match.length;
-  }
-  // The first one that isn't in a quoted line is the person's. If that one can't be used,
-  // a later one could be somebody else's.
-  for (const [i, { end, isByItself }] of phrases.entries()) {
-    const place = places.get(i);
-    const line = text.slice(text.lastIndexOf("\n", end - 1) + 1, end);
-    if (!isFromBot && QUOTED_LINE.test(line)) continue;
-    if (!place || place.isApart || !isByItself) return undefined;
-    return requestAt(text, end, page, place.position);
-  }
-  return undefined;
-}
-
-/** The request that starts at `start` in the text and at `position` on the page. */
-function requestAt(
-  text: string,
-  start: number,
-  page: Page,
-  position: number,
-): Found | undefined {
-  // They can have the page show the text backwards.
-  if (/[\u202D\u202E]/.test(text)) return undefined;
-  const shown = compare(text, start, page, position);
-  const { quotedMentions, shownEnd } = shown;
-  if (shown.end === text.length) {
-    const request = trimmed(text, start, text.length);
-    return request ? { request, quotedMentions } : undefined;
-  }
-  // A command can be followed by HTML comments, such as an issue template's. Anything else
-  // that isn't shown can be a part of the command, such as `<name>`.
-  CLOSING.lastIndex = shownEnd;
-  const end = shownEnd + CLOSING.exec(text)![0].length;
-  const isLast =
-    shown.position === page.text.length &&
-    shown.nextImage === page.images.length &&
-    /^\s/.test(text.slice(end, end + 1)) &&
-    isOnlyComments(text.slice(end));
-  const request = trimmed(text, start, end);
-  return isLast && /^\/\S/.test(request)
-    ? { request, quotedMentions, shownEnd }
-    : undefined;
-}
-
-function isOnlyComments(text: string): boolean {
-  let rest = text.trim();
-  while (rest.startsWith("<!--")) {
-    const end = rest.indexOf("-->");
-    // One that another one ends can hide more than it was meant to.
-    if (end < 0 || rest.slice(1, end).includes("<!--")) return false;
-    rest = rest.slice(end + "-->".length).trimStart();
-  }
-  return rest === "";
-}
-
-function trimmed(text: string, start: number, end: number): string {
+// Unlike trim, this keeps U+FEFF, which can't be seen.
+function trimmed(text: string): string {
   const isSpace = (i: number) => /\s/.test(text[i]!) && text[i] !== "\uFEFF";
+  let start = 0;
+  let end = text.length;
   while (start < end && isSpace(start)) start++;
   while (end > start && isSpace(end - 1)) end--;
   return text.slice(start, end);
@@ -271,7 +171,7 @@ type Page = {
   isSpaced: boolean[];
   linksFrom: Map<number, Link>;
   linksTo: Map<number, Link>;
-  /** Images, and what the page draws, by the place in the text that they are at. */
+  /** By the place in the text that they are at */
   images: { position: number; src?: string }[];
 };
 
@@ -320,7 +220,7 @@ function readPage(html: string): Page {
     const isInline = INLINE.test(tag) || /^(?:code|del|tt)$/.test(tag);
     if (!isInline) isSpaced = true;
     // One that is too small to see isn't on the list, so it counts as not shown.
-    if (hidden === 0 && ((tag === "img" && !isTiny(el)) || isDrawn(el))) {
+    if (hidden === 0 && tag === "img" && !isTiny(el)) {
       // GitHub has its own copies of images.
       const src =
         el.getAttribute("data-canonical-src") ?? el.getAttribute("src");
@@ -341,7 +241,7 @@ function readPage(html: string): Page {
       });
       return;
     }
-    if (!isInline || !INLINE.test(tag)) {
+    if (!INLINE.test(tag)) {
       const isOwn = BLOCK.test(tag);
       const isQuote = tag === "blockquote";
       if (!isOwn) apart++;
@@ -405,20 +305,18 @@ export const JOINER =
   /(?<=\p{Extended_Pictographic})\uFE0F|(?<=[\p{Extended_Pictographic}\uFE0F\p{Emoji_Modifier}])\u200D(?=\p{Extended_Pictographic})|(?<=[\d#*])\uFE0F(?=\u20E3)|(?<=(?=[^\0-\u02FF])[\p{L}\p{M}])[\u200C\u200D](?=(?=[^\0-\u02FF])[\p{L}\p{M}])/uy;
 // A line of only these shows nothing, or a line across the page, and sets off what is
 // around it, such as a table's header.
-const RULE = /[-=*_|: \t]+(?=\r?\n|$)/y;
+const RULE = /[-=*_|: \t]+(?=\n|$)/y;
 // Marks at the start of a line that the page shows as a quote, a heading or a list
 const LINE_MARK =
   /(?:>|#{1,6}(?=[ \t])|(?:[-+*]|\d{1,9}[.)])(?=[ \t])(?:[ \t]+\[[ xX]\](?=[ \t]))?)/y;
 const QUOTED_LINE = /^(?:[ \t]|(?:[-+*]|\d{1,9}[.)])[ \t])*>/;
 // A code block's fence with its language, or one that ends it
-const FENCE = /(?:`{3,}|~{3,})[ \t]*(?:[\w+#-]{1,20}[ \t]*)?(?=\r?\n|$)/y;
+const FENCE = /(?:`{3,}|~{3,})[ \t]*(?:[\w+#-]{1,20}[ \t]*)?(?=\n|$)/y;
 // What is before an @ that Claude Code can take for a file: white space, or the punctuation
 // of some languages. A command's arguments lose quotation marks and backslashes first.
 const BEFORE_MENTION = /[^!#-&(-[\]-~]/;
 // Tags that hide nothing for good: what is in a folded section counts as set apart.
 const PLAIN_TAG = /<\/?(?:details|summary|br) ?\/?>/iy;
-// What closes a code block, a table's row or formatting after its last character
-const CLOSING = /[*_~`]*(?:[ \t]*\|)?(?:\n[ \t]*(?:`{3,}|~{3,})(?=\s|$))?/y;
 const FORMATTING = /[*_~`\\|[\]]/g;
 const URL_TYPED = /https?:\/\/[^\s<>]+/y;
 const COMMIT = /(?:([\w.-]{1,100}\/[\w.-]{1,100})@)?([0-9a-f]{7,40})(?!\w)/y;
@@ -444,12 +342,6 @@ const UPLOAD = new RegExp(
 type Comparison = {
   /** The first character of the text that the page doesn't show, or its length. */
   end: number;
-  /** Right after the last character that was found on the page. */
-  shownEnd: number;
-  /** Where on the page the comparison ended. */
-  position: number;
-  /** The first image on the page that the comparison didn't get to. */
-  nextImage: number;
   quotedMentions: string[];
 };
 
@@ -461,6 +353,7 @@ function compare(
   position: number,
 ): Comparison {
   let i = start;
+  // Right after the last character that was found on the page
   let shownEnd = start;
   const quotedMentions: string[] = [];
   let nextImage = page.images.findIndex((image) => image.position >= position);
@@ -469,9 +362,7 @@ function compare(
   let isLineStart = start === 0;
   // Right after a line ending or a quote's mark
   let canBeRule = isLineStart;
-  let isQuoted = QUOTED_LINE.test(
-    text.slice(text.lastIndexOf("\n", start - 1) + 1, start),
-  );
+  let isQuoted = false;
   const matchAt = (pattern: RegExp) => {
     pattern.lastIndex = i;
     return pattern.exec(text);
@@ -511,8 +402,8 @@ function compare(
 
   while (i < text.length) {
     const char = text[i]!;
-    if (/[ \t\r\n]/.test(char)) {
-      if (char === "\n" || char === "\r") {
+    if (/[ \t\n]/.test(char)) {
+      if (char === "\n") {
         isLineStart = canBeRule = true;
         isQuoted = false;
       }
@@ -601,7 +492,7 @@ function compare(
     if (char.replace(FORMATTING, "") !== "") break;
     i++;
   }
-  return { end: i, shownEnd, position, nextImage, quotedMentions };
+  return { end: i, quotedMentions };
 }
 
 /** Whether two URLs differ at most in which characters are percent-encoded. */

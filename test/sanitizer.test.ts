@@ -572,6 +572,24 @@ describe("redactSecrets", () => {
 });
 
 describe("sanitizeContent with token redaction", () => {
+  it("finds a token that is written with entities", () => {
+    const body = "a".repeat(36);
+    for (const entity of ["&#95;", "&#x5f;", "&#X05F;"]) {
+      expect(sanitizeContent(`ghp${entity}${body}`)).toBe(
+        "[REDACTED_GITHUB_TOKEN]",
+      );
+    }
+    expect(redactSecrets(sanitizeContent(`sk&#45;ant&#x2D;${body}`))).toBe(
+      "[REDACTED_ANTHROPIC_KEY]",
+    );
+    expect(sanitizeContent(`xoxb&#45;1&#45;&#95;a`)).toBe("xoxb-1-_a");
+    // Not as a part of markup
+    expect(sanitizeContent("&#95;a&#95; <!&#45;&#45; b -->")).toBe(
+      "&#95;a&#95; <!&#45;&#45; b -->",
+    );
+    expect(sanitizeContent('<b data&#45;x="a">')).toBe("<b>");
+  });
+
   it("should only redact GitHub tokens from inbound content", () => {
     const content =
       "docs example key AKIAIOSFODNN7EXAMPLE and token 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";

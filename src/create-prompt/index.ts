@@ -961,6 +961,9 @@ function formatTriggerComment(
 // prompt, which has text from other people.
 const DEFAULT_REQUEST = "Please follow the instructions above.";
 
+// A command's arguments lose these.
+const QUOTATION_MARKS = /["'\\]/g;
+
 /**
  * Whether Claude Code could attach something for what follows an @. Most in quotes and code
  * are names of people, decorators or packages, and nothing in the checkout has such a name,
@@ -968,11 +971,10 @@ const DEFAULT_REQUEST = "Please follow the instructions above.";
  * What isn't plainly one of those counts as a file.
  */
 function canBeFile(mention: string): boolean {
-  // A name can go on after a space in quotation marks that aren't closed before it, and
-  // after a line break with a backslash before it, which a command's arguments lose.
-  if (/^(["'])(?!.+\1)|^\\|\\$/.test(mention)) return true;
-  // A command's arguments lose these.
-  const name = mention.replace(/["'\\]/g, "").toLowerCase();
+  // A name in quotation marks can go on after a space, and a command's arguments lose a
+  // backslash with the line break after it.
+  if (/^["'\\]|\\$/.test(mention)) return true;
+  const name = mention.replace(QUOTATION_MARKS, "").toLowerCase();
   const isAbsolute = name.startsWith("/");
   const path = name.replace(/^\/+/, "");
   const isName = /^[a-z0-9][!-~]*$/.test(path);
@@ -981,7 +983,7 @@ function canBeFile(mention: string): boolean {
     /(?:^|\/)\.\.(?:\/|$)/.test(name) || /\.\..*\\|\\.*\.\./.test(mention);
   if (!isName || leadsOut || /:.|^agent-/.test(name)) return true;
   return readdirSync(isAbsolute ? "/" : process.cwd()).some((entry) => {
-    const start = entry.toLowerCase();
+    const start = entry.replace(QUOTATION_MARKS, "").toLowerCase();
     // Claude Code leaves out some of what follows a name, such as a comma.
     return (
       path.startsWith(start) &&
@@ -1013,24 +1015,6 @@ export function extractUserRequestFromContext(
     ? isCommentFromActor(context)
     : isBodyFromActor(context, githubData);
 
-  // The workflow's own prompt can mention files. It is in the prompt already. Claude Code
-  // doesn't attach what a quoted line mentions.
-  const workflowPrompt = (githubContext?.inputs?.prompt ?? "")
-    .split("\n")
-    .filter((line) => !/^\s*>/.test(line))
-    .join("\n");
-  const files = [
-    ...workflowPrompt.matchAll(
-      /(?<=^|[\s\u3002\u3001\uFF1F\uFF01])@(?:"[^"\n]*"|[^\s@]\S*)/g,
-    ),
-  ].map(([mention]) => mention);
-  const defaultRequest = [
-    DEFAULT_REQUEST,
-    ...(files.length > 0
-      ? [`Files that they mention: ${files.join(" ")}`]
-      : []),
-  ].join("\n\n");
-
   if (isTypedByActor && typedText?.hasRequest) {
     const { request, quotedMentions } = typedText;
     const isRefused = !request || quotedMentions.some(canBeFile);
@@ -1045,8 +1029,23 @@ export function extractUserRequestFromContext(
     core.warning(
       `The text after the trigger phrase isn't used as a command, and files mentioned in it aren't attached, because ${reason}. Claude still reads it. See docs/security.md in anthropics/claude-code-action.`,
     );
+    return DEFAULT_REQUEST;
   }
-  return defaultRequest;
+
+  // The workflow's own prompt can mention files. It is in the prompt already. Claude Code
+  // doesn't attach what a quoted line mentions.
+  const workflowPrompt = (githubContext?.inputs?.prompt ?? "")
+    .split("\n")
+    .filter((line) => !/^\s*>/.test(line))
+    .join("\n");
+  const files = [
+    ...workflowPrompt.matchAll(
+      /(?<=^|[\s\u3002\u3001\uFF1F\uFF01])@(?:"[^"\n]*"|[^\s@]\S*)/g,
+    ),
+  ].map(([mention]) => mention);
+  return files.length > 0
+    ? `${DEFAULT_REQUEST}\n\nFiles that they mention: ${files.join(" ")}`
+    : DEFAULT_REQUEST;
 }
 
 export async function createPrompt(

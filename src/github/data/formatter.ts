@@ -13,7 +13,7 @@ import {
   stripInvisibleCharacters,
 } from "../utils/sanitizer";
 import { githubHtmlToText } from "../utils/html-to-text";
-import { JOINER, type TypedText } from "../utils/typed-request";
+import { findPhrase, JOINER, type TypedText } from "../utils/typed-request";
 
 // Text for the prompt from what GitHub displays. Without GitHub's rendering,
 // the text is left out, because raw Markdown isn't what people see.
@@ -78,7 +78,7 @@ export function formatBody(
 /**
  * The text that can hold the request, which the person who triggered the run typed. Where
  * the page doesn't show all of it, known hidden forms are taken out of what comes before
- * the trigger phrase, or of all of it without one. What follows the phrase keeps them,
+ * the first trigger phrase, or of all of it without one. What follows the phrase keeps them,
  * because other people's text in it can hide more than itself, and what is missing can be
  * the person's own words.
  */
@@ -91,19 +91,21 @@ export function formatTypedText(
   for (const [originalUrl, localPath] of imageUrlMap) {
     text = text.replaceAll(originalUrl, localPath);
   }
-  text = text.replace(/\r\n?/g, "\n");
-  if (typedText?.isShown) return redactGitHubTokens(text);
-  const phrase = triggerPhrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const start = typedText && phrase ? text.search(new RegExp(phrase, "i")) : -1;
-  if (start < 0) return sanitizeContent(text);
-  const after = redactGitHubTokens(stripInvisibleCharacters(text.slice(start)));
+  text = redactGitHubTokens(text.replace(/\r\n?/g, "\n"));
+  if (typedText?.isShown) return text;
+  const start = typedText && findPhrase(text, triggerPhrase)?.start;
+  if (start === undefined) return sanitizeContent(text);
+  const after = stripInvisibleCharacters(text.slice(start));
   // Cleaned in one piece, because a hidden part can go on past the phrase.
   const mark = `x${randomBytes(8).toString("hex")}x`;
   const cleaned = sanitizeContent(
     `${text.slice(0, start)}${mark}${text.slice(start)}`,
   );
   const end = cleaned.indexOf(mark);
-  return end < 0 ? `${cleaned}\n\n${after}` : cleaned.slice(0, end) + after;
+  // Cleaning can complete a token.
+  return redactGitHubTokens(
+    end < 0 ? `${cleaned}\n\n${after}` : cleaned.slice(0, end) + after,
+  );
 }
 
 // A file's name for the prompt. Git allows nearly any character in a name, so

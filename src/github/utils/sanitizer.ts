@@ -58,9 +58,12 @@ export function stripHiddenAttributes(content: string): string {
 // is written as an entity as plain text, so it stays an entity here: decoding
 // it would turn displayed text into a comment, a tag or other markup.
 const MARKUP_CHARACTER = /[<>&!=`[\]()@#*_~|\\-]/;
+// Between letters or digits, _ and - aren't markup, but they can be a part of a token.
+const JOINED_IN_WORD =
+  /(?<=[A-Za-z0-9])(?:&#(?:0*(?:45|95)|[xX]0*(?:2[dD]|5[fF]));)+(?=[A-Za-z0-9])/g;
 
 export function normalizeHtmlEntities(content: string): string {
-  return content.replace(
+  const decoded = content.replace(
     /&#(?:(\d+)|[xX]([0-9a-fA-F]+));/g,
     (entity, decimal?: string, hex?: string) => {
       const code = decimal ? parseInt(decimal, 10) : parseInt(hex!, 16);
@@ -76,6 +79,11 @@ export function normalizeHtmlEntities(content: string): string {
         ? entity
         : stripInvisibleCharacters(char);
     },
+  );
+  return decoded.replace(JOINED_IN_WORD, (entities) =>
+    entities.replace(/&#([^;]+);/g, (_, code: string) =>
+      /^0*45$|^x0*2d$/i.test(code) ? "-" : "_",
+    ),
   );
 }
 

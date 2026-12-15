@@ -1199,6 +1199,11 @@ describe("formatTypedText", () => {
     expect(format(`${"İ".repeat(12)} @claude ${token} <b>`)).not.toContain(
       token.slice(4),
     );
+    for (const typed of [token, token.replace("_", "&#95;")]) {
+      expect(format(`${typed}@claude <b>`)).toBe(
+        "[REDACTED_GITHUB_TOKEN]@claude <b>",
+      );
+    }
     expect(format("a @claude b\u200b\u{e0041}c")).toBe("a @claude bc");
   });
 });

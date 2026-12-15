@@ -74,8 +74,6 @@ export async function prepareTagMode({
     originalTitle,
     originalBody,
     requestText: extractRequestText(context),
-    isRequestFromBot:
-      context.payload.sender?.type === "Bot" || context.actor.endsWith("[bot]"),
     triggerPhrase: context.inputs.triggerPhrase || "@claude",
     includeCommentsByActor: context.inputs.includeCommentsByActor,
     excludeCommentsByActor: context.inputs.excludeCommentsByActor,

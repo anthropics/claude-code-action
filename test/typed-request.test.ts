@@ -2,24 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { readTypedText } from "../src/github/utils/typed-request";
 
 /**
- * Reads `text` with `html` as what GitHub shows for it. In `html`, the marks that the
- * code adds to the text go where the same trigger phrases are, in order. {end} is where
- * the one goes that it adds at the end of a request with hidden text after it.
+ * Reads `text` with `html` as what GitHub shows for it. In `html`, the mark that the
+ * code adds to the text goes where {} is, after the first trigger phrase.
  */
-async function read(
-  text: string,
-  html: string,
-  phrase = "@claude",
-  isFromBot = false,
-) {
+async function read(text: string, html: string, phrase = "@claude") {
   const render = async (markdown: string) => {
-    const marks = markdown.match(/x[0-9a-f]{16}x\d+x/g) ?? [];
-    const end = markdown.match(/x[0-9a-f]{16}xe/)?.[0] ?? "";
-    return html
-      .replaceAll("{}", () => marks.shift() ?? "")
-      .replace("{end}", end);
+    const mark = markdown.match(/x[0-9a-f]{16}x/)?.[0] ?? "";
+    return html.replace("{}", mark);
   };
-  return readTypedText(text, phrase, render, isFromBot);
+  return readTypedText(text, phrase, render);
 }
 const request = async (text: string, html: string) =>
   (await read(text, html)).request;
@@ -50,41 +41,48 @@ describe("readTypedText", () => {
     expect(await request(text, html)).toBe(expected);
   });
 
-  const QUOTE: [string, string] = [
-    "> @claude /one\n\n@claude /two",
-    "<blockquote><p>@claude{} /one</p></blockquote><p>@claude{} /two</p>",
-  ];
-
-  test("skips a phrase in a quoted line", async () => {
-    expect(await request(...QUOTE)).toBe("/two");
-  });
-
   test.each([
     [
+      "> @claude /one\n\n@claude /two",
+      "<blockquote><p>@claude{} /one</p></blockquote><p>@claude /two</p>",
+    ],
+    [
+      "> a <!-- @claude /one -->\n\n@claude /two",
+      "<blockquote><p>a </p></blockquote><p>@claude /two</p>",
+    ],
+    ["by @claude-x: @claude /two", "<p>by @claude{}-x: @claude /two</p>"],
+    [
       "` @claude /one`\n\n@claude /two",
-      "<p><code> @claude{} /one</code></p><p>@claude{} /two</p>",
+      "<p><code> @claude{} /one</code></p><p>@claude /two</p>",
     ],
     [
       "<details>\n\n@claude /one\n</details>\n\n@claude /two",
-      "<details><p>@claude{} /one</p></details><p>@claude{} /two</p>",
+      "<details><p>@claude{} /one</p></details><p>@claude /two</p>",
     ],
     [
       "<sub>cc @claude a</sub>\n\nb: @claude /two",
-      "<p><sub>cc @claude{} a</sub></p><p>b: @claude{} /two</p>",
+      "<p><sub>cc @claude{} a</sub></p><p>b: @claude /two</p>",
     ],
-  ])(
-    "doesn't go on after a phrase that is set apart (%j)",
-    async (text, html) => {
-      expect(await request(text, html)).toBeUndefined();
-    },
-  );
+    ["<!-- @claude a -->\nb: @claude /c", "<p>b: @claude /c</p>"],
+    [
+      "**@claude** a\n\nb: @claude /c",
+      "<p><strong>@claude{}</strong> a</p><p>b: @claude /c</p>",
+    ],
+    ["(@claude) a. b: @claude /c", ""],
+  ])("doesn't go on to a later phrase (%j)", async (text, html) => {
+    const result = await read(text, html);
+    expect(result.request).toBeUndefined();
+    expect(result.hasRequest).toBe(true);
+  });
 
-  test("looks at the first phrase only in a bot's text", async () => {
-    const isUsed = async (text: string, html: string) =>
-      (await read(text, html, "@claude", true)).request;
-    expect(await isUsed(...QUOTE)).toBeUndefined();
-    expect(await isUsed("cc @claude-x. a: @claude /two", "")).toBeUndefined();
-    expect(await isUsed("a: @claude /two", "")).toBe("/two");
+  test.each([
+    ["a\n<!-- Checklist -->"],
+    ["a\n<!--\n\nb\n<!-- c -->"],
+    ["a\n<!--\n\nb\n\nc -->"],
+  ])("doesn't end a command before a hidden part (%j)", async (typed) => {
+    expect(
+      await request(`@claude /fix ${typed}`, "<p>@claude{} /fix a</p>"),
+    ).toBeUndefined();
   });
 
   test.each([
@@ -122,23 +120,6 @@ describe("readTypedText", () => {
     expect(result.isShown).toBe(false);
   });
 
-  test("doesn't go on to a later phrase if the first one can't be used", async () => {
-    for (const [text, html] of [
-      ["<!-- @claude a -->\nb: @claude /c", "<p>b: @claude{1} /c</p>"],
-      [
-        "**@claude** a\n\nb: @claude /c",
-        "<p><strong>@claude{0}</strong> a</p><p>b: @claude{1} /c</p>",
-      ],
-    ]) {
-      const result = await readTypedText(text!, "@claude", async (markdown) => {
-        const marks = markdown.match(/x[0-9a-f]{16}x\d+x/g) ?? [];
-        return html!.replace(/\{(\d)\}/g, (_, i) => marks[Number(i)] ?? "");
-      });
-      expect(result.request).toBeUndefined();
-    }
-    expect(await request("(@claude) a. b: @claude /c", "")).toBeUndefined();
-  });
-
   test("has no request if a line ends in a way that Claude Code doesn't know", async () => {
     const html =
       "<p>@claude{} a</p><blockquote><p>b</p></blockquote><p>see @/c</p>";
@@ -169,27 +150,6 @@ describe("readTypedText", () => {
     );
     expect(result.request).toBeDefined();
     expect(result.quotedMentions).toEqual(["a)/../../c"]);
-  });
-
-  test("skips a phrase that a quoted line hides", async () => {
-    const html = "<blockquote><p>a </p></blockquote><p>@claude{1} /c</p>";
-    const result = await readTypedText(
-      "> a <!-- @claude /b -->\n\n@claude /c",
-      "@claude",
-      async (markdown) => {
-        const marks = markdown.match(/x[0-9a-f]{16}x\d+x/g) ?? [];
-        return html.replace("{1}", marks[1] ?? "");
-      },
-    );
-    expect(result.request).toBe("/c");
-  });
-
-  test("doesn't skip a first phrase that a quote could have set apart", async () => {
-    const text =
-      "> a </blockquote><details>\n\n@claude wait\n\n> </details>\n\nb: @claude /c";
-    const html =
-      "<blockquote><p>a</p></blockquote><details><p>@claude{} wait</p><blockquote></blockquote></details><p>b: @claude{} /c</p>";
-    expect(await request(text, html)).toBeUndefined();
   });
 
   test("knows tags that fold text", async () => {
@@ -265,22 +225,13 @@ describe("readTypedText", () => {
     expect(performance.now() - start).toBeLessThan(1000);
   });
 
-  test("runs a command that only hidden text follows", async () => {
-    expect(
-      await request(
-        "@claude /fix #1 now\n\n<!-- Checklist -->",
-        "<p>@claude{} /fix #1 now{end}</p>",
-      ),
-    ).toBe("/fix #1 now");
-  });
-
   test("takes names in the case that GitHub shows them in", async () => {
     const link = (name: string) =>
       `<a class="user-mention" href="https://github.com/${name}">@${name}</a>`;
     const text = "@Claude /fix `a` with @Bob";
     expect(
       await readTypedText(text, "@claude", async (markdown) => {
-        const mark = markdown.match(/x[0-9a-f]{16}x\d+x/)?.[0];
+        const mark = markdown.match(/x[0-9a-f]{16}x/)?.[0];
         const phrase = mark ? `@Claude${mark}` : link("claude");
         return `<p>${phrase} /fix <code>a</code> with ${link("bob")}</p>`;
       }),
@@ -296,20 +247,20 @@ describe("readTypedText", () => {
       expect(
         await request(
           `@claude /deploy to ${hidden}`,
-          "<p>@claude{} /deploy to {end}</p>",
+          "<p>@claude{} /deploy to </p>",
         ),
       ).toBeUndefined();
     }
   });
 
-  test("keeps a code block closed before a template's comment", async () => {
-    const typed = "/fix\n```\na\n```";
-    expect(
-      await request(
-        `@claude ${typed}\n\n<!-- b -->`,
-        "<p>@claude{} /fix</p><pre>a {end}\n</pre>",
-      ),
-    ).toBe(typed);
+  test("tells that GitHub couldn't render it, also with the mark", async () => {
+    for (const fails of [0, 1]) {
+      let calls = 0;
+      const result = await readTypedText("@claude `a`", "@claude", async () =>
+        calls++ === fails ? undefined : "<p>@claude <code>a</code></p>",
+      );
+      expect(result).toMatchObject({ isRendered: false, request: undefined });
+    }
   });
 
   test("knows other trigger phrases", async () => {
@@ -321,16 +272,6 @@ describe("readTypedText", () => {
       );
       expect(result.request).toBe("/fix it");
     }
-  });
-
-  test("isn't cut short by a comment that a later one ends", async () => {
-    const html = "<p>@claude{} /fix it</p>{end}";
-    expect(await request("@claude /fix it\n<!-- a -->\n<!-- b -->", html)).toBe(
-      "/fix it",
-    );
-    expect(
-      await request("@claude /fix it\n<!--\n\na\n<!-- b -->", html),
-    ).toBeUndefined();
   });
 
   test("tells a list in code from what follows the code", async () => {
@@ -384,18 +325,6 @@ describe("readTypedText", () => {
         `<p>@claude{} /fix <a href="${lines}">a</a></p><table><tr><th>a</th></tr><tr><td>b</td></tr></table><div class="Box"><p>do @/a</p></div>`,
       ),
     ).toBeUndefined();
-  });
-
-  test("keeps the marks that close a command's last word", async () => {
-    for (const [typed, shown] of [
-      ["`a.ts`", "<code>a.ts</code>"],
-      ["**now**", "<strong>now</strong>"],
-    ]) {
-      const html = `<p>@claude{} /fix ${shown} {end}</p>`;
-      expect(
-        await request(`@claude /fix ${typed}\n\n<!-- Checklist -->`, html),
-      ).toBe(`/fix ${typed}`);
-    }
   });
 
   test("doesn't take text for shown that can't be seen", async () => {

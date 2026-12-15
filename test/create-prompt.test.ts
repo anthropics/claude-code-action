@@ -1,6 +1,9 @@
 #!/usr/bin/env bun
 
 import { describe, test, expect, beforeAll } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import {
   extractUserRequestFromContext,
   generatePrompt,
@@ -1617,8 +1620,7 @@ describe("extractUserRequestFromContext", () => {
       "a/../../b",
       "../a",
       '"a b"',
-      '"a"/../../b',
-      '"LICENSE"',
+      '"a"x',
       "a:b",
       "'/etc/a'",
       "a。@/b",
@@ -1642,10 +1644,23 @@ describe("extractUserRequestFromContext", () => {
       "types/node",
       "src.route('/x')",
       "srcs",
-      '"Hello";',
       '/components/ui/button";',
     ]) {
       expect(first(mention)).toBe("/deploy now");
+    }
+  });
+
+  test("knows a file with a quotation mark in its name", () => {
+    const previous = process.cwd();
+    const dir = mkdtempSync(join(tmpdir(), "quoted-"));
+    try {
+      writeFileSync(join(dir, "it's.md"), "");
+      process.chdir(dir);
+      const typed = { ...typedText, quotedMentions: ["it's.md"] };
+      expect(extract("maintainer", "maintainer", { typed })).toBe(DEFAULT);
+    } finally {
+      process.chdir(previous);
+      rmSync(dir, { recursive: true });
     }
   });
 
@@ -1658,12 +1673,21 @@ describe("extractUserRequestFromContext", () => {
     expect(
       extract("outsider", "maintainer", { prompt: "See @docs/a.md" }),
     ).toBe(expected);
+    // Only if the person typed no request
+    const refused = { ...typedText, request: undefined };
+    expect(
+      extract("maintainer", "maintainer", {
+        typed: refused,
+        prompt: "See @docs/a.md",
+      }),
+    ).toBe(DEFAULT);
   });
 
   test("leaves out what quoted lines of the workflow's prompt mention", () => {
+    const typed = { ...typedText, hasRequest: false, request: undefined };
     const prompt = "See @docs/a.md\n> @b.md\n  > c @d.md\r\n";
-    expect(extract("maintainer", "maintainer", { prompt })).not.toMatch(
-      /@[bd]\.md/,
+    expect(extract("maintainer", "maintainer", { typed, prompt })).toBe(
+      `${DEFAULT}\n\nFiles that they mention: @docs/a.md`,
     );
   });
 
