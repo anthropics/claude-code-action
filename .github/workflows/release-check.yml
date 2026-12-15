@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   cases:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz' && github.event.label.name != 'windows'
     runs-on: ubuntu-latest
     permissions: {}
     outputs:
@@ -78,7 +78,7 @@ jobs:
 
       - name: Run the action
         id: claude
-        uses: anthropics/claude-code-action@8cc1fcf07962b0516781a5b6de832fa103500dbc
+        uses: anthropics/claude-code-action@35c0d39db70139aa8c7ef23654ab1a90c441cdc1
         with:
           github_token: ${{ github.token }}
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -118,3 +118,74 @@ jobs:
           git -c user.name=release-check -c user.email=release-check@users.noreply.github.com -c commit.gpgsign=false \
             commit-tree -p FETCH_HEAD -m "Release check: push from a later step" "FETCH_HEAD^{tree}" > "$RUNNER_TEMP/sha"
           git push origin "$(cat "$RUNNER_TEMP/sha"):refs/heads/$BRANCH"
+
+  # The action on Windows and macOS, with a stand-in for the model, against the last release for comparison
+  platform:
+    name: ${{ matrix.os }} ${{ matrix.version }}
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz' && github.event.label.name == 'windows'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        os: [windows-latest, macos-latest]
+        version: [last-release, main]
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ github.head_ref }}
+      ANTHROPIC_BASE_URL: http://127.0.0.1:8787
+      ANTHROPIC_MODEL: claude-opus-5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.head_ref }}
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+
+      - name: Start the stand-in
+        env:
+          COMMAND: echo next >> release-check.md && git add release-check.md && git -c user.name=release-check -c user.email=release-check@users.noreply.github.com commit -m "Release check" && git push origin HEAD
+        run: |
+          cp .github/release-check-server.ts "$RUNNER_TEMP/server.ts"
+          echo "before=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          nohup bun "$RUNNER_TEMP/server.ts" > "$RUNNER_TEMP/server.log" 2>&1 &
+          for _ in $(seq 20); do curl -s http://127.0.0.1:8787/ && break; sleep 1; done
+
+      - name: Run the last release
+        if: matrix.version == 'last-release'
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          github_token: ${{ github.token }}
+          anthropic_api_key: not-a-key
+          prompt: Release check
+          claude_args: --allowedTools Bash
+
+      - name: Run main
+        if: matrix.version == 'main'
+        uses: anthropics/claude-code-action@35c0d39db70139aa8c7ef23654ab1a90c441cdc1
+        with:
+          github_token: ${{ github.token }}
+          anthropic_api_key: not-a-key
+          prompt: Release check
+          claude_args: --allowedTools Bash
+
+      - name: Check the pushed commit, then push from a later step
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/server.log"
+          git fetch -q origin "$BRANCH"
+          git diff --stat "$before" FETCH_HEAD
+          test "$(git rev-list --count "$before..FETCH_HEAD")" = 1
+          sha=$(git -c user.name=release-check -c user.email=release-check@users.noreply.github.com \
+            commit-tree -p FETCH_HEAD -m "Release check: push from a later step" "FETCH_HEAD^{tree}")
+          git push origin "$sha:refs/heads/$BRANCH"
