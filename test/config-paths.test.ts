@@ -13,9 +13,10 @@ import {
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
-import { dirname, join } from "path";
+import { delimiter, dirname, join } from "path";
 import {
   namedConfigPaths,
+  refuseWorktree,
   restoreConfigPathsFromBase,
 } from "../src/github/operations/config-paths";
 import { restoreConfigFromBase } from "../src/github/operations/restore-config";
@@ -24,6 +25,12 @@ const INPUTS = [
   "INPUT_SETTINGS",
   "INPUT_PLUGIN_MARKETPLACES",
   "GITHUB_WORKSPACE",
+  "CLAUDE_CONFIG_DIR",
+  "CLAUDE_CODE_MANAGED_SETTINGS_PATH",
+  "CLAUDE_CODE_PLUGIN_CACHE_DIR",
+  "CLAUDE_CODE_PLUGIN_DIRS",
+  "CLAUDE_CODE_PLUGIN_SEED_DIR",
+  "CLAUDE_ENV_FILE",
 ];
 
 let originalCwd: string;
@@ -414,13 +421,39 @@ describe("what the workflow's inputs name", () => {
     expect(read("ci/other.json")).toBe("pr\n");
   });
 
+  test("includes what its environment variables name", () => {
+    write("ci/config/settings.json", "base\n");
+    write("ci/a/hooks/hooks.json", "base\n");
+    write("ci/b/hooks/hooks.json", "base\n");
+    startPr();
+    write("ci/config/settings.json", "pr\n");
+    write("ci/config/new.json", "pr\n");
+    write("ci/b/hooks/hooks.json", "pr\n");
+    write("ci/env.sh", "pr\n");
+    commit("pr");
+    process.env.CLAUDE_CONFIG_DIR = join(process.cwd(), "ci/config");
+    process.env.CLAUDE_CODE_PLUGIN_DIRS = ["ci/a", "/opt/p", "ci/b", ""].join(
+      delimiter,
+    );
+    process.env.CLAUDE_ENV_FILE = "ci/env.sh";
+
+    const { replaced, denyRules } = restoreAll(namedConfigPaths(""));
+
+    expect(replaced.sort()).toEqual(["ci/b", "ci/config", "ci/env.sh"]);
+    expect(denyRules).toContain("Edit(./ci/a/**)");
+    expect(read("ci/config/settings.json")).toBe("base\n");
+    expect(existsSync("ci/config/new.json")).toBe(false);
+    expect(read("ci/b/hooks/hooks.json")).toBe("base\n");
+    expect(existsSync("ci/env.sh")).toBe(false);
+  });
+
   test("can't be the whole repository", () => {
     startPr();
     write("hooks/hooks.json", "pr\n");
     commit("pr");
 
     expect(() => restore(namedConfigPaths("--plugin-dir ."))).toThrow(
-      "Put the plugin in a subdirectory",
+      "Put the plugin or config in a subdirectory",
     );
   });
 
@@ -506,7 +539,7 @@ describe("what the workflow's inputs name", () => {
     process.env.INPUT_PLUGIN_MARKETPLACES = "./";
 
     expect(() => restore(namedConfigPaths(""))).toThrow(
-      "Put the plugin in a subdirectory",
+      "Put the plugin or config in a subdirectory",
     );
   });
 });
@@ -557,4 +590,22 @@ describe("namedConfigPaths", () => {
       marketplaces: [],
     });
   });
+});
+
+describe("refuseWorktree", () => {
+  test.each([
+    "--worktree '#7'",
+    "--worktree=foo",
+    "--worktree",
+    "--model opus\n--worktree x",
+  ])("stops a run with %s", (args) => {
+    expect(() => refuseWorktree(args)).toThrow("--worktree");
+  });
+
+  test.each(["", "--model opus", "--append-system-prompt 'no --worktree'"])(
+    "lets a run with %p go on",
+    (args) => {
+      expect(() => refuseWorktree(args)).not.toThrow();
+    },
+  );
 });
