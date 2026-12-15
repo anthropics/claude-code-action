@@ -304,7 +304,15 @@ runs:
         # Bash reads this script as it runs, so exec also keeps it from running what a
         # session adds. When the run is cancelled, the runner signals only this step's
         # own process, and Bun has to get that signal to stop the session.
-        exec bun --no-env-file \
+        #
+        # Bun takes more settings from the directory it starts in, so start it in the
+        # action's. start-directory.ts moves back. Bash's paths don't work on Windows.
+        start_options=()
+        if [ "$RUNNER_OS" != "Windows" ]; then
+          export ACTION_START_DIRECTORY="$PWD"
+          start_options=(--cwd="$GITHUB_ACTION_PATH")
+        fi
+        exec bun "${start_options[@]}" --no-env-file \
           --config="${GITHUB_ACTION_PATH}/bunfig.toml" \
           --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" \
           run ${GITHUB_ACTION_PATH}/src/entrypoints/run.ts
