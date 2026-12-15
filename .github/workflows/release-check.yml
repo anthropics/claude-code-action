@@ -78,7 +78,7 @@ jobs:
 
       - name: Run the action
         id: claude
-        uses: anthropics/claude-code-action@35c0d39db70139aa8c7ef23654ab1a90c441cdc1
+        uses: anthropics/claude-code-action@4aae700dc1c7e0f5d5c21e3bd45d081d53ae9ce6
         with:
           github_token: ${{ github.token }}
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -181,7 +181,7 @@ jobs:
 
       - name: Run main
         if: matrix.version == 'main'
-        uses: anthropics/claude-code-action@35c0d39db70139aa8c7ef23654ab1a90c441cdc1
+        uses: anthropics/claude-code-action@4aae700dc1c7e0f5d5c21e3bd45d081d53ae9ce6
         with:
           github_token: ${{ github.token }}
           anthropic_api_key: not-a-key
