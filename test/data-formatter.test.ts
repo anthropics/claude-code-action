@@ -1209,6 +1209,16 @@ describe("formatTypedText", () => {
     ).toBe("a \n> c\n> @claude d \n\nPlease don't <!-- e -->");
   });
 
+  test("cleans what is between such a quote and the person's phrase", () => {
+    expect(
+      format(
+        "> @claude a\n> <!--\n\nb <!-- one -->\n\n> --> c\n\nd <!-- two -->@claude.\n@claude e <!-- f -->",
+      ),
+    ).toBe(
+      "> @claude a\n> <!--\n\nb \n\n> --> c\n\nd @claude.\n@claude e <!-- f -->",
+    );
+  });
+
   test("cleans each quote after the phrase by itself", () => {
     expect(
       format(

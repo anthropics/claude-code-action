@@ -78,8 +78,11 @@ export function quoteStart(text: string, place: number): number {
   return lines.slice(0, first).reduce((sum, line) => sum + line.length + 1, 0);
 }
 
-/** The text with known hidden forms taken out of each quote in it, by itself. */
-export function cleanQuotes(text: string): string {
+/**
+ * The text with known hidden forms taken out of each quote in it, by itself, and of each
+ * part between them if `isAll`.
+ */
+export function cleanQuotes(text: string, isAll = false): string {
   const parts: { isQuoted: boolean; lines: string[] }[] = [];
   for (const line of text.split("\n")) {
     const isQuoted = QUOTED_LINE.test(line);
@@ -90,7 +93,7 @@ export function cleanQuotes(text: string): string {
   return parts
     .map(({ isQuoted, lines }) => {
       const part = lines.join("\n");
-      return isQuoted ? sanitizeContent(part) : part;
+      return isQuoted || isAll ? sanitizeContent(part) : part;
     })
     .join("\n");
 }

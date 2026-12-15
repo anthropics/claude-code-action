@@ -84,9 +84,12 @@ export function formatBody(
 /**
  * The text that can hold the request, which the person who triggered the run typed. Where
  * the page doesn't show all of it, known hidden forms are taken out of what comes before
- * the first trigger phrase, or before the quote that has it, and of all of the text without
- * one. After that they are taken out of quotes only, each by itself, because other people's
- * text can hide more than itself, and what is missing can be the person's own words.
+ * the person's trigger phrase, and of the quotes after it. The rest stays as typed, because
+ * what is missing on the page can be the person's own words.
+ *
+ * Other people's text can hide more than itself, so from the first trigger phrase on, or
+ * from the start of the quote that has it, each quote and each part between them is cleaned
+ * by itself.
  */
 export function formatTypedText(
   text: string,
@@ -103,7 +106,12 @@ export function formatTypedText(
   const first = phrases.find(({ isByItself }) => isByItself);
   if (!typedText || !first) return sanitizeContent(text);
   const start = quoteStart(text, first.start);
-  const after = cleanQuotes(stripInvisibleCharacters(text.slice(start)));
+  // The person's own, if the first one is in a quote
+  const own = phrases.find((phrase) => phrase.isByItself && !phrase.isQuoted);
+  const ownStart = own?.start ?? start;
+  const after =
+    cleanQuotes(text.slice(start, ownStart), true) +
+    cleanQuotes(stripInvisibleCharacters(text.slice(ownStart)));
   // Cleaned in one piece, because a hidden part can go on past the phrase.
   const mark = `x${randomBytes(8).toString("hex")}x`;
   const cleaned = sanitizeContent(
