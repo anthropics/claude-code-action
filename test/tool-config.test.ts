@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import {
+  snapshotForReview,
   toolConfigDenyRules,
   restoreToolConfigFromBase,
 } from "../src/github/operations/tool-config";
@@ -468,7 +469,7 @@ describe("restoreToolConfigFromBase", () => {
         ...baseJson,
         dependencies: { a: "1" },
       });
-      expect(JSON.parse(read(".claude-pr/package.json"))).toEqual(pr);
+      expect(JSON.parse(read(".claude-pr/package.json.txt"))).toEqual(pr);
     });
 
     describe("that .gitattributes converts", () => {
@@ -621,9 +622,61 @@ describe("restoreToolConfigFromBase", () => {
         name: "tool",
         version: "1",
       });
-      expect(JSON.parse(read(".claude-pr/pkgs/p/package.json")).name).toBe(
+      expect(JSON.parse(read(".claude-pr/pkgs/p/package.json.txt")).name).toBe(
         "tool",
       );
+    });
+
+    test("leaves no package.json among the review copies", () => {
+      const tool = '{"name":"tool","bin":"x.js"}';
+      write("package.json", '{"name":"x","workspaces":["pkgs/*"]}');
+      startPr();
+      write("extra/package.json", tool);
+      write(".claude/package.json", tool);
+      write(".claude/package.json.txt", "other");
+      write(".claude/a/package.json/package.json", tool);
+      mkdirSync("pkgs");
+      symlinkSync("../.claude-pr/extra", "pkgs/extra");
+      symlinkSync("../.claude-pr/.claude", "pkgs/claude");
+      write(".npmrc/package.json", tool);
+      commit("pr");
+
+      restoreConfigFromBase("main");
+      expect(restoreToolConfigFromBase("main")).toEqual([
+        ".npmrc",
+        "package.json",
+      ]);
+
+      const copies = readdirSync(".claude-pr", { recursive: true }).map(String);
+      expect(
+        copies.filter((name) => /(^|\/)package\.json$/i.test(name)),
+      ).toEqual([]);
+      expect(existsSync("pkgs/extra/package.json")).toBe(false);
+      expect(existsSync("pkgs/claude/package.json")).toBe(false);
+      expect(read(".claude-pr/extra/package.json.txt")).toBe(tool);
+      expect(read(".claude-pr/.claude/package.json.txt")).toBe(tool);
+      expect(read(".claude-pr/.claude/package.json.txt-2")).toBe("other");
+      expect(
+        read(".claude-pr/.claude/a/package.json.txt/package.json.txt"),
+      ).toBe(tool);
+    });
+
+    test("keeps every review copy", () => {
+      const copy = (path: string, content: string) => {
+        const oid = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+          input: content,
+          encoding: "utf8",
+        }).trim();
+        snapshotForReview(path, { mode: "100644", oid });
+      };
+      copy("p/package.json", "one");
+      copy("p/package.json.txt", "two");
+      copy("p/package.json", "one");
+      expect(readdirSync(".claude-pr/p").sort()).toEqual([
+        "package.json.txt",
+        "package.json.txt-2",
+      ]);
+      expect(read(".claude-pr/p/package.json.txt")).toBe("one");
     });
 
     test("leaves what the base branch's .claude and .husky hold", () => {

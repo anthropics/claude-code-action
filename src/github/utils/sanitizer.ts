@@ -11,6 +11,8 @@ export function stripInvisibleCharacters(content: string): string {
     /(?!\uFE0F)\p{Default_Ignorable_Code_Point}|[\uFFF9-\uFFFB]/gu,
     "",
   );
+  // Controls that join Egyptian hieroglyphs, which display as nothing too.
+  content = content.replace(/[\u{13430}-\u{1343F}]/gu, "");
   return content;
 }
 
@@ -52,22 +54,29 @@ export function stripHiddenAttributes(content: string): string {
   return content;
 }
 
+// Characters that HTML or Markdown gives a meaning to. GitHub displays one that
+// is written as an entity as plain text, so it stays an entity here: decoding
+// it would turn displayed text into a comment, a tag or other markup.
+const MARKUP_CHARACTER = /[<>&!=`[\]()-]/;
+
 export function normalizeHtmlEntities(content: string): string {
-  content = content.replace(/&#(\d+);/g, (_, dec) => {
-    const num = parseInt(dec, 10);
-    if (num >= 32 && num <= 126) {
-      return String.fromCharCode(num);
-    }
-    return "";
-  });
-  content = content.replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
-    const num = parseInt(hex, 16);
-    if (num >= 32 && num <= 126) {
-      return String.fromCharCode(num);
-    }
-    return "";
-  });
-  return content;
+  return content.replace(
+    /&#(?:(\d+)|[xX]([0-9a-fA-F]+));/g,
+    (entity, decimal?: string, hex?: string) => {
+      const code = decimal ? parseInt(decimal, 10) : parseInt(hex!, 16);
+      const isSurrogate = code >= 0xd800 && code <= 0xdfff;
+      // Code points that Unicode never gives to a character.
+      const isNoncharacter =
+        (code >= 0xfdd0 && code <= 0xfdef) || (code & 0xfffe) === 0xfffe;
+      if (code < 32 || code > 0x10ffff || isSurrogate || isNoncharacter) {
+        return "";
+      }
+      const char = String.fromCodePoint(code);
+      return MARKUP_CHARACTER.test(char)
+        ? entity
+        : stripInvisibleCharacters(char);
+    },
+  );
 }
 
 export function sanitizeContent(content: string): string {
@@ -77,12 +86,15 @@ export function sanitizeContent(content: string): string {
   content = stripMarkdownLinkTitles(content);
   content = stripHiddenAttributes(content);
   content = normalizeHtmlEntities(content);
+  // Decoding can complete an attribute's name.
+  content = stripHiddenAttributes(content);
   content = redactGitHubTokens(content);
   return content;
 }
 
 /**
- * Redact well-known credential formats (GitHub, Anthropic, AWS, Slack, JWTs)
+ * Redact well-known credential formats (GitHub, Anthropic, AWS, Slack, JWTs, private
+ * keys)
  * from arbitrary text. Callers don't need to know which vendor a value belongs to.
  *
  * Vendor-prefixed formats are matched without a leading word boundary: the
@@ -105,6 +117,22 @@ export function redactSecrets(content: string): string {
   content = content.replace(
     /(?:\b|(?<=\\(?:[nrtbf"\\/]|u[0-9a-fA-F]{4}))|(?<=\[[0-9;]*m))(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
     "[REDACTED_AWS_KEY_ID]",
+  );
+
+  // Private keys in PEM or OpenSSH format. What is between the header and the footer has
+  // to be mostly base64, because text that only mentions them is no secret.
+  content = content.replace(
+    /-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----((?:(?!-----BEGIN )[\s\S]){1,20000}?)-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----/g,
+    (text, body: string) => {
+      const lines = body.match(/[A-Za-z0-9+/=]{32,}/g) ?? [];
+      const isKey = lines.join("").length > body.length * 0.3;
+      return isKey ? "[REDACTED_PRIVATE_KEY]" : text;
+    },
+  );
+  // One that was cut short, as far as there are lines of base64
+  content = content.replace(
+    /-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----(?:[^A-Za-z0-9+/=]{0,40}(?:\d{1,6}[^A-Za-z0-9+/=]{1,10})?[A-Za-z0-9+/=]{16,})+/g,
+    "[REDACTED_PRIVATE_KEY]",
   );
 
   // Slack tokens: xoxb-, xoxp-, xoxa-, xoxs-, xoxr-
@@ -145,6 +173,12 @@ export function redactGitHubTokens(content: string): string {
   // GitHub installation tokens: ghs_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX (40 chars)
   content = content.replace(
     /ghs_[A-Za-z0-9]{36}\b/g,
+    "[REDACTED_GITHUB_TOKEN]",
+  );
+
+  // Stateless GitHub installation tokens: ghs_, the app's ID, and a JWT
+  content = content.replace(
+    /ghs_[A-Za-z0-9]{1,40}_eyJ[A-Za-z0-9_-]{10,2000}(?:\.[A-Za-z0-9_-]{1,4000}){0,2}/g,
     "[REDACTED_GITHUB_TOKEN]",
   );
 

@@ -196,6 +196,29 @@ describe("normalizeHtmlEntities", () => {
   it("should preserve normal text", () => {
     expect(normalizeHtmlEntities("Normal text")).toBe("Normal text");
   });
+
+  it("should keep characters that would become markup as entities", () => {
+    for (const text of [
+      "&#60;!-- text --&#62;",
+      "&#x3C;!-- text --&#X3e;",
+      "&#0060;!-- text -->",
+      "<&#33;-- text -->",
+      "<!&#45;- text -->",
+      "&#38;#60;",
+      "&#33;&#91;text&#93;&#40;url&#41;",
+    ]) {
+      expect(normalizeHtmlEntities(text)).toBe(text);
+    }
+  });
+
+  it("should decode other visible characters and drop invisible ones", () => {
+    expect(normalizeHtmlEntities("caf&#233; don&#8217;t &#128512;")).toBe(
+      "caf\u00E9 don\u2019t \u{1F600}",
+    );
+    expect(
+      normalizeHtmlEntities("a&#8203;b&#xE0041;c&#55357;d&#99999999;e"),
+    ).toBe("abcde");
+  });
 });
 
 describe("sanitizeContent", () => {
@@ -280,6 +303,33 @@ describe("sanitizeContent", () => {
     expect(sanitized).toContain("Hidden message");
     expect(sanitized).not.toContain('title="');
     expect(sanitized).toContain("<div>Test</div>");
+  });
+});
+
+describe("sanitizeContent with entities", () => {
+  it("doesn't turn entities into a comment or tag", () => {
+    // GitHub displays all of this, so it stays as typed.
+    for (const text of [
+      "Show &#60;!-- text --&#62; here",
+      "Show <&#33;-- text --> here",
+      "&#60;section&#62;text&#60;/section&#62;",
+    ]) {
+      expect(sanitizeContent(text)).toBe(text);
+    }
+  });
+
+  it("removes an attribute whose name is spelled with entities", () => {
+    expect(sanitizeContent('<b ti&#116;le="hidden">x</b>')).toBe("<b>x</b>");
+  });
+
+  it("removes all of a hidden value that has entities in it", () => {
+    expect(sanitizeContent("<b title=first&#32;second&#32;third>x</b>")).toBe(
+      "<b>x</b>",
+    );
+    expect(sanitizeContent('<b title="first&#34; second">x</b>')).toBe(
+      "<b>x</b>",
+    );
+    expect(sanitizeContent("a <!-- first --&#62; second --> b")).toBe("a  b");
   });
 });
 
@@ -410,6 +460,43 @@ describe("redactSecrets", () => {
     const content =
       "AKIAtest AKIA123 AKIAIOSFODNN7EXAMPLEXYZ akiaiosfodnn7example";
     expect(redactSecrets(content)).toBe(content);
+  });
+
+  it("should redact private keys", () => {
+    const line =
+      "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW";
+    const end = "-----END OPENSSH PRIVATE KEY-----";
+    for (const lines of [
+      `\n${line}\n${line}\nQyNTUx==\n${end}`,
+      `\\n${line}\\nQyNTUx==\\n${end}`,
+      `\n> ${line}\n> QyNTUx==\n> ${end}`,
+      `\n     2\t${line}\n     3\t${line}\n     4\t${end}`,
+      `\\r\\n${line}\\r\\n${end}`,
+      `\n2026-12-14T10:00:00.0000000Z ${line}\n2026-12-14T10:00:00.0000000Z ${end}`,
+      `\n.ssh/key-file:2:${line}\n.ssh/key-file:3:${end}`,
+      `\x1b[0m\n\x1b[32m${line}\x1b[0m\n${end}`,
+    ]) {
+      expect(
+        redactSecrets(`a -----BEGIN OPENSSH PRIVATE KEY-----${lines} b`),
+      ).toBe("a [REDACTED_PRIVATE_KEY] b");
+    }
+    const cut = `-----BEGIN RSA PRIVATE KEY-----\n${line}\n${line}`;
+    expect(redactSecrets(cut)).toBe("[REDACTED_PRIVATE_KEY]");
+  });
+
+  it("should keep text that only names a private key's header", () => {
+    const prose = `\`-----BEGIN PRIVATE KEY-----\` changed in ${"a1".repeat(20)}. ${"Some more text. ".repeat(20)}It ends with \`-----END PRIVATE KEY-----\`.`;
+    expect(redactSecrets(prose)).toBe(prose);
+    const content =
+      "Starts with `-----BEGIN PRIVATE KEY-----`. The rest is base64, up to `-----END PRIVATE KEY-----`.";
+    expect(redactSecrets(content)).toBe(content);
+  });
+
+  it("should redact stateless GitHub installation tokens", () => {
+    const jwt = `eyJ${"a".repeat(30)}.eyJ${"b".repeat(300)}.${"c".repeat(86)}`;
+    expect(sanitizeContent(`t=ghs_123456_${jwt} end`)).toBe(
+      "t=[REDACTED_GITHUB_TOKEN] end",
+    );
   });
 
   it("should redact Slack tokens", () => {

@@ -26,6 +26,8 @@ import {
   resolve,
   sep,
 } from "path";
+import { toRulePath } from "../../../base-action/src/rule-path";
+import { includedConfigFiles, listGitConfig } from "./git-programs";
 
 // The action itself writes to some after the session. A session may write to one that
 // keeps its writes, but not put a link in its place.
@@ -93,29 +95,15 @@ function resolveGitPath(file: string): string | null {
 
 /**
  * Every config file git reads here, which includes those pulled in through
- * include.path. actions/checkout keeps its config in one of those.
+ * include.path. actions/checkout keeps its config in one of those. Git lists only files
+ * that hold a setting, and an included one can be empty or missing before the session.
  */
 function gitConfigFilesInUse(): TrackedFile[] {
-  try {
-    const listing = execFileSync(
-      "git",
-      ["config", "--list", "--includes", "--show-origin", "--name-only", "-z"],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        env: { ...process.env },
-      },
-    );
-    return listing
-      .split("\0")
-      .filter((token, index) => index % 2 === 0 && token.startsWith("file:"))
-      .map((origin) => ({
-        label: "a git config file",
-        path: origin.slice("file:".length),
-      }));
-  } catch {
-    return [];
-  }
+  const entries = listGitConfig();
+  return [
+    ...entries.flatMap(({ file }) => file ?? []),
+    ...includedConfigFiles(entries),
+  ].map((path) => ({ label: "a git config file", path }));
 }
 
 /**
@@ -171,17 +159,6 @@ function holdsWorkspace(directory: string): boolean {
   const path = relative(resolved, process.cwd());
   // On Windows, the path to another drive is absolute.
   return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-}
-
-/** The form that Claude Code's permission rules take for an absolute path. */
-function toRulePath(directory: string): string {
-  const path =
-    sep === "\\"
-      ? directory
-          .replaceAll("\\", "/")
-          .replace(/^([a-z]):/i, (_, drive) => `/${drive.toLowerCase()}`)
-      : directory;
-  return `/${path.replace(/[\\*?[\]]/g, "\\$&")}`;
 }
 
 /**
