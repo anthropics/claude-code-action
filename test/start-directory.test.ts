@@ -38,7 +38,9 @@ describe("start directory", () => {
           ]));`,
         );
         const script = readFileSync(join(ROOT, "action.yml"), "utf8")
-          .match(/^ +export ACTION_START_DIRECTORY=[\s\S]*?entrypoints\/run\.ts$/m)![0]
+          .match(
+            /^ +export ACTION_START_DIRECTORY=[\s\S]*?entrypoints\/run\.ts$/m,
+          )![0]
           .replace(
             "${GITHUB_ACTION_PATH}/src/entrypoints/run.ts",
             `'${dir}/probe.ts'`,
