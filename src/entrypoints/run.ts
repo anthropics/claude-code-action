@@ -47,9 +47,11 @@ import {
   hideGitTokens,
   isSameOrInside,
   mixHomeDenyRules,
+  pinLfsConfig,
   pinRestoredPaths,
   prepareGitForSession,
   snapshotSessionFiles,
+  unpinLfsConfig,
   tokenFileDenyRules,
 } from "../github/operations/session-guard";
 import { refuseGitProgramsInCheckout } from "../github/operations/git-programs";
@@ -458,7 +460,11 @@ async function run() {
         const restoreHeadHistory = isOtherBranch
           ? keepHeadHistory()
           : undefined;
-        restoredConfigPaths = restoreConfigFromBase(configBranch);
+        restoredConfigPaths = restoreConfigFromBase(
+          configBranch,
+          // Before git writes any files that Git LFS would download
+          isUntrustedCheckout ? pinLfsConfig : undefined,
+        );
         // Before plugins are installed, which can already start package managers here.
         if (isUntrustedCheckout) {
           restoredToolConfig = restoreToolConfigFromBase(configBranch);
@@ -472,6 +478,8 @@ async function run() {
             ...configPaths.replaced,
           );
         }
+        // Plugins can have Git LFS files on servers of their own.
+        unpinLfsConfig();
         if (isOtherBranch) {
           // A branch from the base has none of the pull request's version of them.
           if (checkedOutPrHead) pinRestoredPaths(restoredConfigPaths);
@@ -521,18 +529,17 @@ async function run() {
     }
 
     const sessionToken = githubToken;
-    const { allowedBots } = context.inputs;
     restoreSessionFiles = snapshotSessionFiles(() => {
       // First, because git may not find a bare repository after the other.
-      const undo = hideGitTokens(
+      const removeToken = hideGitTokens(
         sessionToken,
         new URL(GITHUB_SERVER_URL).origin,
-        {
-          hasOwnHelper: !!(process.env.ALLOWED_NON_WRITE_USERS || allowedBots),
-        },
       );
-      prepareGitForSession({ hooks: hooksOff });
-      return undo;
+      const removeSettings = prepareGitForSession({ hooks: hooksOff });
+      return () => {
+        removeToken();
+        removeSettings();
+      };
     });
 
     let claudeResult: ClaudeRunResult;

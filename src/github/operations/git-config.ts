@@ -111,7 +111,8 @@ export async function replaceCheckoutCredentials(
     // instead of embedding the token in the remote URL. Allowed bots count too:
     // their access isn't checked, and they relay text that other people wrote.
     // The helper script reads
-    // from GH_TOKEN at auth time, so .git/config stays token-free. Written as a
+    // from GH_TOKEN at auth time, so .git/config stays token-free. A token that checkout
+    // v6 left still goes first during the session, see hideGitTokens. Written as a
     // file to avoid shell-escaping the helper body; placed under
     // GITHUB_ACTION_PATH so it sits alongside the action source.
     console.log("Configuring git credential helper...");
@@ -139,7 +140,7 @@ export async function replaceCheckoutCredentials(
     // Only for this server: git asks a helper about every host it contacts, and the
     // helper answers without looking at which one.
     const helperKey = `credential.https://${serverUrl.host}.helper`;
-    await $`git config ${helperKey} ${`!'${shellSafePath}'`}`;
+    await $`git config --replace-all ${helperKey} ${`!'${shellSafePath}'`}`;
     console.log("✓ Configured credential helper");
     console.log(
       "Later steps that use the origin remote need their own credentials: GH_TOKEN, GIT_ASKPASS, a credential saved for the username x-access-token, or their own remote URL",

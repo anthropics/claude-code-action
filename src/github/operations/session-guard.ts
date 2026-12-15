@@ -1,6 +1,8 @@
 import * as core from "@actions/core";
 import { execFileSync } from "child_process";
+import { randomUUID } from "crypto";
 import {
+  appendFileSync,
   closeSync,
   constants,
   fchmodSync,
@@ -26,9 +28,13 @@ import {
   resolve,
   sep,
 } from "path";
-import { recordLfsConfig } from "./lfs-config";
+import { trustedLfsSettings, recordLfsConfig } from "./lfs-config";
 import { toRulePath } from "../../../base-action/src/rule-path";
-import { includedConfigFiles, listGitConfig } from "./git-programs";
+import {
+  includedConfig,
+  includedConfigFiles,
+  listGitConfig,
+} from "./git-programs";
 
 // The action itself writes to some after the session. A session may write to one that
 // keeps its writes, but not put a link in its place.
@@ -69,6 +75,9 @@ const NO_IMPLICIT_BARE_REPOSITORY: [string, string] = [
 
 // How many GIT_CONFIG_* entries were there before disableGitPrograms added any.
 let entriesBeforeAction: number | undefined;
+
+// What pinLfsConfig chose, as git settings.
+let lfsSettings: [string, string][] = [];
 
 const codeOf = (error: unknown): string =>
   (error as { code?: string }).code ?? "unknown error";
@@ -321,10 +330,14 @@ function isItsOwnFile(before: FileSnapshot): boolean {
 }
 
 /** The runner may be another user, so it needs the same mode and owner to read it. */
-function writeAsBefore(path: string, before: FileSnapshot): void {
+function writeAsBefore(
+  path: string,
+  before: FileSnapshot,
+  content = before.content!,
+): void {
   const fd = openSync(path, "wx", before.mode);
   try {
-    writeFileSync(fd, before.content!);
+    writeFileSync(fd, content);
     fchmodSync(fd, before.mode!);
     const { uid, gid } = fstatSync(fd);
     const { owner } = before;
@@ -356,17 +369,11 @@ export function snapshotSessionFiles(
   const files = filesLaterStepsTrust();
   const snapshots = files.map(readSnapshot);
   // What the action changes for the session goes back too, without a warning.
-  const undo = beforeSession?.();
-  const atStart = files.map(readSnapshot);
+  let undo: (() => void) | void;
+  let atStart: FileSnapshot[] | undefined;
 
-  return () => {
-    try {
-      undo?.();
-    } catch (error) {
-      core.warning(
-        `Could not undo the session's git settings (${codeOf(error)})`,
-      );
-    }
+  // Nothing in here may run git: the session could have changed config that it reads.
+  const restore = () => {
     const restored: string[] = [];
     for (const [index, before] of snapshots.entries()) {
       try {
@@ -378,7 +385,8 @@ export function snapshotSessionFiles(
           before.isWritten && !isOwnFile && now.state === "file";
         if (!leadsElsewhere && isUnchanged(before, now)) continue;
         const changedBySession =
-          leadsElsewhere || !isUnchanged(atStart[index]!, now);
+          // Without it, the session didn't start
+          !!atStart && (leadsElsewhere || !isUnchanged(atStart[index]!, now));
         if (before.state === "opaque") {
           core.warning(
             `Could not restore ${before.label} after the session: it was not a regular file before`,
@@ -398,6 +406,13 @@ export function snapshotSessionFiles(
         );
       }
     }
+    try {
+      undo?.();
+    } catch (error) {
+      core.warning(
+        `Could not undo the session's git settings (${codeOf(error)})`,
+      );
+    }
     if (restored.length > 0) {
       core.warning(
         `The session changed files that later steps trust, so they were restored: ${restored.join(", ")}`,
@@ -409,16 +424,24 @@ export function snapshotSessionFiles(
       );
     }
   };
+
+  try {
+    undo = beforeSession?.();
+    atStart = files.map(readSnapshot);
+  } catch (error) {
+    restore();
+    throw error;
+  }
+  return restore;
 }
 
 /**
- * Makes git ignore settings that run programs, for this process and everything
- * it starts. GIT_CONFIG_* outranks every config file, and existing entries are
- * kept. It is not written to GITHUB_ENV, so later steps are unaffected.
+ * Adds git settings for this process and everything it starts. GIT_CONFIG_* outranks
+ * every config file, and existing entries are kept. It is not written to GITHUB_ENV, so
+ * later steps are unaffected.
  */
-export function disableGitPrograms({ hooks }: { hooks: boolean }): void {
+function addToEnvironment(settings: [string, string][]): void {
   let count = Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "", 10) || 0;
-  entriesBeforeAction ??= count;
   const current = new Map<string, string | undefined>();
   for (let i = 0; i < count; i++) {
     current.set(
@@ -426,13 +449,6 @@ export function disableGitPrograms({ hooks }: { hooks: boolean }): void {
       process.env[`GIT_CONFIG_VALUE_${i}`],
     );
   }
-  const settings = gitProgramSettings({ hooks });
-  // A workflow may run the action in a bare repository, where this setting would stop git.
-  const setting = NO_IMPLICIT_BARE_REPOSITORY.join("=");
-  const stopsGit =
-    gitOutput("rev-parse", "--git-dir") !== null &&
-    gitOutput("-c", setting, "rev-parse", "--git-dir") === null;
-  if (hooks || !stopsGit) settings.push(NO_IMPLICIT_BARE_REPOSITORY);
   for (const [key, value] of settings) {
     if (current.get(key) === value) continue;
     process.env[`GIT_CONFIG_KEY_${count}`] = key;
@@ -440,6 +456,50 @@ export function disableGitPrograms({ hooks }: { hooks: boolean }): void {
     count++;
   }
   process.env.GIT_CONFIG_COUNT = String(count);
+}
+
+/** Makes git ignore settings that run programs, see addToEnvironment. */
+export function disableGitPrograms({ hooks }: { hooks: boolean }): void {
+  entriesBeforeAction ??=
+    Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "", 10) || 0;
+  const settings = gitProgramSettings({ hooks });
+  // A workflow may run the action in a bare repository, where this setting would stop git.
+  const setting = NO_IMPLICIT_BARE_REPOSITORY.join("=");
+  const stopsGit =
+    gitOutput("rev-parse", "--git-dir") !== null &&
+    gitOutput("-c", setting, "rev-parse", "--git-dir") === null;
+  if (hooks || !stopsGit) settings.push(NO_IMPLICIT_BARE_REPOSITORY);
+  addToEnvironment(settings);
+}
+
+/**
+ * For a pull request that can't be trusted: has Git LFS work as it would on
+ * the branch at `ref`, whatever the .lfsconfig in the checkout says. Call
+ * disableGitPrograms first, and unpinLfsConfig before git works on other repositories.
+ * prepareGitForSession sets it again for the session.
+ */
+export function pinLfsConfig(ref: string): void {
+  lfsSettings = trustedLfsSettings(ref);
+  addToEnvironment(lfsSettings);
+}
+
+/** Takes what pinLfsConfig added out of the environment, which every repository reads. */
+export function unpinLfsConfig(): void {
+  if (lfsSettings.length === 0) return;
+  const all = Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "", 10) || 0;
+  const first = entriesBeforeAction ?? all;
+  const pinned = lfsSettings.map(([key]) => key);
+  const kept: [string, string][] = [];
+  for (let i = first; i < all; i++) {
+    const key = process.env[`GIT_CONFIG_KEY_${i}`]!;
+    if (!pinned.includes(key)) {
+      kept.push([key, process.env[`GIT_CONFIG_VALUE_${i}`]!]);
+    }
+    delete process.env[`GIT_CONFIG_KEY_${i}`];
+    delete process.env[`GIT_CONFIG_VALUE_${i}`];
+  }
+  process.env.GIT_CONFIG_COUNT = String(first);
+  addToEnvironment(kept);
 }
 
 const sessionFile = (name: string): string | undefined =>
@@ -487,6 +547,7 @@ export function pinRestoredPaths(paths: string[]): void {
 
 /** Removes what the wrappers read, so another step in this job can't inherit it. */
 export function clearSessionState(): void {
+  lfsSettings = [];
   for (const name of SESSION_STATE_FILES) {
     const path = sessionFile(name);
     if (!path) continue;
@@ -510,14 +571,98 @@ const gitOutput = (...args: string[]): string | null => {
   }
 };
 
+const quoteForConfig = (text: string): string =>
+  `"${text.replace(/["\\]/g, "\\$&")}"`;
+
+const toConfigText = (settings: [string, string][]): string =>
+  settings
+    .map(([key, value]) => {
+      const [section, name] = key.split(".");
+      return `[${section}]\n\t${name} = ${quoteForConfig(value)}\n`;
+    })
+    .join("");
+
+/**
+ * Sets git settings in the repository's config for the session. A file that the config
+ * includes can set them too, also one that counts only on some branches, and git uses
+ * the last value. So where one does, they also go at the end.
+ */
+function setInRepositoryConfig(settings: [string, string][]): void {
+  const isInForce = ([key, value]: [string, string]) =>
+    gitOutput("config", "--get", key) === value;
+  for (const [key, value] of settings) {
+    gitOutput("config", "--local", "--replace-all", key, value);
+  }
+  const included = new Set(
+    includedConfig(listGitConfig()).entries.map(({ key }) => key),
+  );
+  const toAppend = settings.filter(
+    (setting) => included.has(setting[0].toLowerCase()) || !isInForce(setting),
+  );
+  if (toAppend.length > 0) {
+    try {
+      appendFileSync(resolveGitPath("config")!, `\n${toConfigText(toAppend)}`);
+    } catch {
+      // The environment is left
+    }
+  }
+  // Config for the worktree and the workflow's own variables still outrank it.
+  const outranked = settings.filter((setting) => !isInForce(setting));
+  if (outranked.length > 0) addToEnvironment(outranked);
+  for (const setting of outranked) {
+    if (!isInForce(setting)) {
+      core.warning(`Could not set ${setting[0]} for the session`);
+    }
+  }
+}
+
+/**
+ * Sets what pinLfsConfig chose for the session, in a file that the repository's config
+ * includes. A run that is killed leaves the config as it is, but the step in action.yml
+ * that deletes the session's credentials deletes this too, so later jobs don't use it.
+ */
+function setLfsConfigForSession(): () => void {
+  if (lfsSettings.length === 0) return () => {};
+  const path = join(
+    process.env.RUNNER_TEMP || tmpdir(),
+    `git-credentials-session-${randomUUID()}.config`,
+  );
+  try {
+    // tokenFileDenyRules covers it, since a URL that the workflow set can hold a password.
+    writeFileSync(path, toConfigText(lfsSettings), { mode: 0o600, flag: "wx" });
+    appendFileSync(
+      resolveGitPath("config")!,
+      `\n${toConfigText([["include.path", path]])}`,
+    );
+  } catch (error) {
+    core.warning(`Could not set Git LFS's config (${codeOf(error)})`);
+  }
+  return () => rmSync(path, { force: true, recursive: true });
+}
+
 /**
  * Moves the settings from disableGitPrograms out of the environment for the session.
  * Repository config and the wrappers keep them in force instead, and
  * snapshotSessionFiles puts the config back afterwards. Elsewhere the concern is a
  * repository git finds in a plain folder, with its own config. Git ignores
  * safe.bareRepository in repository config, so the session gets it from global config.
+ * The returned function deletes a file that snapshotSessionFiles doesn't know of.
  */
-export function prepareGitForSession({ hooks }: { hooks: boolean }): void {
+export function prepareGitForSession({
+  hooks,
+}: {
+  hooks: boolean;
+}): () => void {
+  // While the environment still keeps git from running programs.
+  const gitDir = gitOutput("rev-parse", "--absolute-git-dir");
+  const workTree = gitDir && gitOutput("rev-parse", "--show-toplevel");
+  let lfsConfig: string | undefined;
+  try {
+    if (workTree) lfsConfig = recordLfsConfig();
+  } catch {
+    core.warning("Could not record .lfsconfig for the wrappers");
+  }
+
   const count = Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "", 10) || 0;
   const before = entriesBeforeAction ?? count;
   for (let i = before; i < count; i++) {
@@ -528,19 +673,13 @@ export function prepareGitForSession({ hooks }: { hooks: boolean }): void {
   else delete process.env.GIT_CONFIG_COUNT;
   entriesBeforeAction = undefined;
 
-  const setConfig = (scope: string, entries: [string, string][]): void => {
-    for (const [key, value] of entries) {
-      if (gitOutput("config", scope, "--replace-all", key, value) === null) {
-        core.warning(`Could not set ${key} for the session`);
-      }
-    }
-  };
-
   // Before the global setting, which stops git from finding a bare repository here.
-  const gitDir = gitOutput("rev-parse", "--absolute-git-dir");
-  const workTree = gitDir && gitOutput("rev-parse", "--show-toplevel");
-  if (gitDir) setConfig("--local", gitProgramSettings({ hooks }));
-  setConfig("--global", [NO_IMPLICIT_BARE_REPOSITORY]);
+  if (gitDir) setInRepositoryConfig(gitProgramSettings({ hooks }));
+  const undo = gitDir ? setLfsConfigForSession() : () => {};
+  const [key, value] = NO_IMPLICIT_BARE_REPOSITORY;
+  if (gitOutput("config", "--global", "--replace-all", key, value) === null) {
+    core.warning(`Could not set ${key} for the session`);
+  }
 
   try {
     if (hooks) writeSessionFile(".no-hooks", "");
@@ -548,13 +687,14 @@ export function prepareGitForSession({ hooks }: { hooks: boolean }): void {
       const home = process.env.HOME || homedir();
       writeSessionFile(".git-repo", `${gitDir}\n${workTree}\n${home}\n`);
       // scripts/git-push.sh has Git LFS upload nothing if this changes.
-      writeSessionFile(".lfs-config", `${recordLfsConfig()}\n`);
+      writeSessionFile(".lfs-config", `${lfsConfig ?? "other"}\n`);
     }
   } catch (error) {
     core.warning(
       `Could not record git settings for the wrappers (${codeOf(error)})`,
     );
   }
+  return undo;
 }
 
 /** The config files of submodules that include one of these files. */
@@ -624,38 +764,89 @@ function takeCheckoutHeader(
 function useCheckoutToken(
   { token, files }: { token: string; files: string[] },
   server: string,
-  hasOwnHelper: boolean,
 ): () => void {
   const key = `credential.${server}.helper`;
   const submodules = submoduleConfigsIncluding(files).filter(
     // One that has a helper for the server uses that
     (config) => gitOutput("config", "--file", config, key) === null,
   );
-  let helper = hasOwnHelper ? gitOutput("config", "--local", key) : null;
-  let tokenFile: string | undefined;
-  if (!hasOwnHelper) {
-    const temp = process.env.RUNNER_TEMP || tmpdir();
-    tokenFile = join(temp, "git-credentials-session.config");
-    rmSync(tokenFile, { force: true });
-    writeFileSync(tokenFile, token, { mode: 0o600, flag: "wx" });
-    // Git runs it through sh, which would strip Windows backslashes.
-    const path = tokenFile.replaceAll("\\", "/").replaceAll("'", "'\\''");
-    helper = `!f() { [ "$1" = get ] || return 0; t="$(cat '${path}' 2>/dev/null)"; t="\${t:-$GH_TOKEN}"; [ -z "$t" ] || printf "username=x-access-token\\npassword=%s\\n" "$t"; }; f`;
+  const temp = process.env.RUNNER_TEMP || tmpdir();
+  // The name is different each time, like those that checkout gives its files.
+  const name = `git-credentials-session-${randomUUID()}.config`;
+  const tokenFile = join(temp, name);
+  writeFileSync(tokenFile, token, { mode: 0o600, flag: "wx" });
+  // Git runs it through sh, which would strip Windows backslashes.
+  const path = tokenFile.replaceAll("\\", "/").replaceAll("'", "'\\''");
+  const helper = `!f() { [ "$1" = get ] || return 0; t="$(cat '${path}' 2>/dev/null)"; t="\${t:-$GH_TOKEN}"; [ -z "$t" ] || printf "username=x-access-token\\npassword=%s\\n" "$t"; }; f`;
+  // The empty value is as in setHelper.
+  const header = `\n[credential ${quoteForConfig(server)}]\n`;
+  const section = `${header}\thelper =\n\thelper = ${quoteForConfig(helper)}\n`;
+  const changes: (() => void)[] = [];
+  let isSet = true;
+  try {
+    // At the end, after the helper for origin's username, so that this one counts.
+    // snapshotSessionFiles restores this file.
+    appendFileSync(resolveGitPath("config")!, section);
+  } catch {
+    isSet = false;
   }
-  const scopes = submodules.map((config) => ["--file", config]);
-  if (!hasOwnHelper) scopes.push(["--local"]);
-  if (
-    !helper ||
-    scopes.map((scope) => setHelper(scope, key, helper)).includes(false)
-  ) {
+  for (const config of submodules) {
+    try {
+      changes.push(addToSubmoduleConfig(config, section, header));
+    } catch {
+      isSet = false;
+    }
+  }
+  if (!isSet) {
     core.warning("Could not give git a token in place of checkout's header");
   }
 
   return () => {
-    for (const config of submodules) {
-      gitOutput("config", "--file", config, "--unset-all", key);
+    rmSync(tokenFile, { force: true, recursive: true });
+    for (const undo of changes) undo();
+  };
+}
+
+/**
+ * Adds a section to a submodule's config. The returned function takes it out and keeps what
+ * else the session changed, without git, which would read config that a session can write.
+ */
+function addToSubmoduleConfig(
+  path: string,
+  text: string,
+  header: string,
+): () => void {
+  const before = readSnapshot({ label: "a submodule's git config", path });
+  const directory = realpathSync(dirname(path));
+  appendFileSync(path, text);
+
+  return () => {
+    try {
+      // A link in its place could lead to any file
+      if (realpathSync(dirname(path)) !== directory) {
+        throw new Error("The directory was replaced");
+      }
+      const now = readSnapshot(before);
+      if (isUnchanged(before, now)) return;
+      const content = now.content?.toString("latin1") ?? "";
+      // Latin-1 keeps every byte intact.
+      const added = Buffer.from(text).toString("latin1");
+      const position = now.wasSymlink ? -1 : content.indexOf(added);
+      const rest = content.slice(position + added.length);
+      // Git can have added settings to the section.
+      const kept = /^\s*[^\s[]/.test(rest) ? header : "";
+      const target = restorePath(before);
+      rmSync(target, { force: true, recursive: true });
+      writeAsBefore(
+        target,
+        before,
+        position < 0
+          ? before.content
+          : Buffer.from(content.slice(0, position) + kept + rest, "latin1"),
+      );
+    } catch {
+      core.warning(`Could not restore ${before.label} after the session`);
     }
-    if (tokenFile) rmSync(tokenFile, { force: true, recursive: true });
   };
 }
 
@@ -663,14 +854,11 @@ function useCheckoutToken(
  * Takes the tokens out of git's config for the session, where Claude could read them:
  * the action's from origin's URL, and the one that actions/checkout left. Git gets them
  * elsewhere instead. snapshotSessionFiles puts the config back for later steps, and the
- * returned function undoes the rest. With hasOwnHelper, the action has set a helper
- * for the server, and git gets the action's token in place of checkout's.
+ * returned function undoes the rest. Where checkout left a token, git keeps using that
+ * one, whatever helper the action has set. The workflow chose what it may do, and it can
+ * be read-only where the action's isn't.
  */
-export function hideGitTokens(
-  githubToken: string,
-  server: string,
-  { hasOwnHelper = false } = {},
-): () => void {
+export function hideGitTokens(githubToken: string, server: string): () => void {
   const checkout = takeCheckoutHeader(server);
   let url: URL | undefined;
   try {
@@ -700,7 +888,7 @@ export function hideGitTokens(
   }
 
   // After the one above, because git sends a header rather than a URL's token.
-  return checkout ? useCheckoutToken(checkout, server, hasOwnHelper) : () => {};
+  return checkout ? useCheckoutToken(checkout, server) : () => {};
 }
 
 /**
