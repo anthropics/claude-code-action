@@ -289,10 +289,10 @@ runs:
       run: |
         # Passes these on through a pipe, so that they are not in the environment of a
         # process that runs for the whole session. Not on Windows, where Bun can't take a
-        # pipe from Bash.
+        # pipe from Bash. It starts with a line that is no variable.
         private_env=(ACTIONS_ID_TOKEN_REQUEST_TOKEN ALL_INPUTS DEFAULT_WORKFLOW_TOKEN OVERRIDE_GITHUB_TOKEN SSH_SIGNING_KEY)
         if [ "$RUNNER_OS" != "Windows" ]; then
-          exec 3< <(for name in "${private_env[@]}"; do printf '%s=%s\0' "$name" "${!name}"; done)
+          exec 3< <(printf ']\n\0'; for name in "${private_env[@]}"; do printf '%s=%s\0' "$name" "${!name}"; done)
           unset "${private_env[@]}"
           export ACTION_PRIVATE_ENV_FD=3
         fi
@@ -306,13 +306,11 @@ runs:
         # own process, and Bun has to get that signal to stop the session.
         #
         # Bun takes more settings from the directory it starts in, so start it in the
-        # action's. start-directory.ts moves back. Bash's paths don't work on Windows.
-        start_options=()
-        if [ "$RUNNER_OS" != "Windows" ]; then
-          export ACTION_START_DIRECTORY="$PWD"
-          start_options=(--cwd="$GITHUB_ACTION_PATH")
-        fi
-        exec bun "${start_options[@]}" --no-env-file \
+        # action's. start-directory.ts moves back. Bash on Windows has its own form of
+        # paths, which only "pwd -W" turns into the usual one.
+        ACTION_START_DIRECTORY="$(pwd -W 2>/dev/null || pwd)"
+        export ACTION_START_DIRECTORY
+        exec bun --cwd="$GITHUB_ACTION_PATH" --no-env-file \
           --config="${GITHUB_ACTION_PATH}/bunfig.toml" \
           --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" \
           run ${GITHUB_ACTION_PATH}/src/entrypoints/run.ts
@@ -462,7 +460,7 @@ runs:
       run: |
         BUN_BIN="${GITHUB_ACTION_PATH}/bin/bun"
         [ -x "$BUN_BIN" ] || BUN_BIN="bun"
-        "$BUN_BIN" --no-env-file \
+        "$BUN_BIN" --cwd="$GITHUB_ACTION_PATH" --no-env-file \
           --config="${GITHUB_ACTION_PATH}/bunfig.toml" \
           --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" \
           run ${GITHUB_ACTION_PATH}/src/entrypoints/cleanup-ssh-signing.ts
