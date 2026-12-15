@@ -3,7 +3,8 @@ name: Release check
 
 on:
   pull_request:
-    types: [opened, synchronize]
+    # A label picks the cases: a tracked run stops if the branch moved after its event
+    types: [labeled]
 
 # One run at a time, because each case pushes to the pull request's branch
 concurrency: release-check
@@ -15,28 +16,37 @@ permissions:
   id-token: write
 
 jobs:
-  check:
-    name: ${{ matrix.case }}
+  cases:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz'
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      list: ${{ steps.pick.outputs.list }}
+    steps:
+      - id: pick
+        env:
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          case "$LABEL" in
+            documentation) list='[{"case":"tracked-checkout-v6","checkout":"v6"}]' ;;
+            question) list='[{"case":"tracked-checkout-v4","checkout":"v4"}]' ;;
+            enhancement) list='[{"case":"tracked-commit-signing","checkout":"v6","api_signing":"true"}]' ;;
+            dev-experience) list='[{"case":"tracked-ssh-signing","checkout":"v6","ssh_signing":"true"}]' ;;
+            invalid) list='[{"case":"prompt-checkout-v6","checkout":"v6","prompt":"true"},{"case":"prompt-checkout-v4","checkout":"v4","prompt":"true"},{"case":"prompt-allowed-bots","checkout":"v6","prompt":"true","bots":"dependabot[bot]"}]' ;;
+            *) exit 1 ;;
+          esac
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: cases
+    name: ${{ matrix.case }}
     runs-on: ubuntu-24.04-firewall
     timeout-minutes: 15
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        include:
-          - { case: tracked-checkout-v6, checkout: v6 }
-          - { case: tracked-checkout-v4, checkout: v4 }
-          - { case: tracked-commit-signing, checkout: v6, api_signing: "true" }
-          - { case: tracked-ssh-signing, checkout: v6, ssh_signing: "true" }
-          - { case: prompt-checkout-v6, checkout: v6, prompt: "true" }
-          - { case: prompt-checkout-v4, checkout: v4, prompt: "true" }
-          - {
-              case: prompt-allowed-bots,
-              checkout: v6,
-              prompt: "true",
-              bots: "dependabot[bot]",
-            }
+        include: ${{ fromJSON(needs.cases.outputs.list) }}
     env:
       GH_TOKEN: ${{ github.token }}
       BRANCH: ${{ github.head_ref }}
