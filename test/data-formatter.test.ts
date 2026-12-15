@@ -1201,6 +1201,14 @@ describe("formatTypedText", () => {
     );
   });
 
+  test("keeps the person's words after a quote that has the phrase", () => {
+    expect(
+      format(
+        "a <!-- b -->\n> c\n> @claude d <!-- --> title='\n\nPlease don't <!-- e -->",
+      ),
+    ).toBe("a \n> c\n> @claude d \n\nPlease don't <!-- e -->");
+  });
+
   test("cleans each quote after the phrase by itself", () => {
     expect(
       format(

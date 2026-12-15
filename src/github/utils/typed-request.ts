@@ -44,13 +44,15 @@ export type TypedText = {
   quotedMentions: string[];
 };
 
-type Phrase = { start: number; end: number; isOwn: boolean };
+type Phrase = {
+  start: number;
+  end: number;
+  /** As in checkContainsTrigger */
+  isByItself: boolean;
+  isQuoted: boolean;
+};
 
-/**
- * Each place in a text that has the trigger phrase, also in a word or a quote, and whether
- * it can be the person's own: by itself, as in checkContainsTrigger, and in a line that
- * isn't quoted.
- */
+/** Each place in a text that has the trigger phrase, also in a word or a quote. */
 export function* findPhrases(text: string, phrase: string): Generator<Phrase> {
   if (!phrase) return;
   const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -60,12 +62,20 @@ export function* findPhrases(text: string, phrase: string): Generator<Phrase> {
     const end = start + match.length;
     const line = text.slice(text.lastIndexOf("\n", start) + 1, start);
     // \s has U+FEFF, which can't be seen.
-    const isOwn =
+    const isByItself =
       /^(?:$|[^\S\uFEFF])/.test(text.charAt(start - 1)) &&
-      /^(?:$|[^\S\uFEFF]|[.,!?;:])/.test(text.charAt(end)) &&
-      !QUOTED_LINE.test(line);
-    yield { start, end, isOwn };
+      /^(?:$|[^\S\uFEFF]|[.,!?;:])/.test(text.charAt(end));
+    yield { start, end, isByItself, isQuoted: QUOTED_LINE.test(line) };
   }
+}
+
+/** Where the quote starts that a place in the text is in, or the place if it's in none. */
+export function quoteStart(text: string, place: number): number {
+  const lines = text.slice(0, place).split("\n");
+  let first = lines.length;
+  while (first > 0 && QUOTED_LINE.test(lines[first - 1]!)) first--;
+  if (first === lines.length) return place;
+  return lines.slice(0, first).reduce((sum, line) => sum + line.length + 1, 0);
 }
 
 /** The text with known hidden forms taken out of each quote in it, by itself. */
@@ -97,7 +107,8 @@ export async function readTypedText(
   const typed = found ? trimmed(text.slice(found.end)) : "";
   // These can have the page show the text backwards.
   const isOverridden = /[\u202D\u202E]/.test(text);
-  const canBeUsed = !!typed && found!.isOwn && !hasLoneReturn && !isOverridden;
+  const isOwn = found?.isByItself && !found.isQuoted;
+  const canBeUsed = !!typed && !!isOwn && !hasLoneReturn && !isOverridden;
   if (isPlain(text)) {
     return {
       isRendered: true,

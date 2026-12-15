@@ -17,6 +17,7 @@ import {
   cleanQuotes,
   findPhrases,
   JOINER,
+  quoteStart,
   type TypedText,
 } from "../utils/typed-request";
 
@@ -83,9 +84,9 @@ export function formatBody(
 /**
  * The text that can hold the request, which the person who triggered the run typed. Where
  * the page doesn't show all of it, known hidden forms are taken out of what comes before
- * the person's first trigger phrase, or of all of it without one. After it they are taken
- * out of quotes only, each by itself, because other people's text can hide more than itself,
- * and what is missing can be the person's own words.
+ * the first trigger phrase, or before the quote that has it, and of all of the text without
+ * one. After that they are taken out of quotes only, each by itself, because other people's
+ * text can hide more than itself, and what is missing can be the person's own words.
  */
 export function formatTypedText(
   text: string,
@@ -98,9 +99,10 @@ export function formatTypedText(
   }
   text = redactGitHubTokens(text.replace(/\r\n?/g, "\n"));
   if (typedText?.isShown) return text;
-  const own = [...findPhrases(text, triggerPhrase)].find(({ isOwn }) => isOwn);
-  if (!typedText || !own) return sanitizeContent(text);
-  const { start } = own;
+  const phrases = [...findPhrases(text, triggerPhrase)];
+  const first = phrases.find(({ isByItself }) => isByItself);
+  if (!typedText || !first) return sanitizeContent(text);
+  const start = quoteStart(text, first.start);
   const after = cleanQuotes(stripInvisibleCharacters(text.slice(start)));
   // Cleaned in one piece, because a hidden part can go on past the phrase.
   const mark = `x${randomBytes(8).toString("hex")}x`;
