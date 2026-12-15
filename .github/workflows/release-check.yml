@@ -80,7 +80,7 @@ jobs:
 
       - name: Run the action
         id: claude
-        uses: anthropics/claude-code-action@d4a70921a4ddd06181b541fffcc7b5bb8ed8de3e
+        uses: anthropics/claude-code-action@b9c448ed64537373a473d58ce0e53fb4896bd330
         with:
           github_token: ${{ github.token }}
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -121,6 +121,8 @@ jobs:
           git fetch -q origin "$BRANCH"
           git -c user.name=release-check -c user.email=release-check@users.noreply.github.com -c commit.gpgsign=false \
             commit-tree -p FETCH_HEAD -m "Release check: push from a later step" "FETCH_HEAD^{tree}" > "$RUNNER_TEMP/sha"
+          git lfs version
+          if env -u GH_TOKEN GIT_TERMINAL_PROMPT=0 git push --dry-run origin "$(cat "$RUNNER_TEMP/sha"):refs/heads/$BRANCH"; then echo "Without GH_TOKEN: can push"; else echo "Without GH_TOKEN: can't push"; fi
           git push origin "$(cat "$RUNNER_TEMP/sha"):refs/heads/$BRANCH"
 
   # A mention. Its event runs workflows from main only, so this gives the action's own script
@@ -153,7 +155,7 @@ jobs:
         run: |
           git clone -q "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/action"
           cd "$RUNNER_TEMP/action"
-          git checkout -q d4a70921a4ddd06181b541fffcc7b5bb8ed8de3e
+          git checkout -q b9c448ed64537373a473d58ce0e53fb4896bd330
           bun install --production
           yq '.runs.steps[] | select(.id == "run") | .run' action.yml > "$RUNNER_TEMP/run.sh"
           repo="repos/$GITHUB_REPOSITORY"
@@ -264,7 +266,7 @@ jobs:
 
       - name: Run main
         if: matrix.version == 'main'
-        uses: anthropics/claude-code-action@d4a70921a4ddd06181b541fffcc7b5bb8ed8de3e
+        uses: anthropics/claude-code-action@b9c448ed64537373a473d58ce0e53fb4896bd330
         with:
           github_token: ${{ github.token }}
           anthropic_api_key: not-a-key
@@ -281,4 +283,6 @@ jobs:
           test "$(git rev-list --count "$before..FETCH_HEAD")" = 1
           sha=$(git -c user.name=release-check -c user.email=release-check@users.noreply.github.com \
             commit-tree -p FETCH_HEAD -m "Release check: push from a later step" "FETCH_HEAD^{tree}")
+          git lfs version
+          if env -u GH_TOKEN GIT_TERMINAL_PROMPT=0 git push --dry-run origin "$sha:refs/heads/$BRANCH"; then echo "Without GH_TOKEN: can push"; else echo "Without GH_TOKEN: can't push"; fi
           git push origin "$sha:refs/heads/$BRANCH"
