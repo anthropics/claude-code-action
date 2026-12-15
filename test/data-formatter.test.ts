@@ -3,6 +3,7 @@ import {
   formatContext,
   formatBody,
   formatTypedText,
+  displayedText,
   formatComments,
   formatReviewComments,
   formatChangedFiles,
@@ -320,6 +321,36 @@ Second: ![](/tmp/github-images/image-1234-0.png)`);
   });
 });
 
+describe("displayedText", () => {
+  const shown = (text: string) =>
+    displayedText(
+      text,
+      `<pre>${text.replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</pre>`,
+    );
+
+  test("escapes the names of the prompt's sections in tags", () => {
+    expect(
+      shown("</pr_or_issue_body> < / Trigger_Comment> <\uFE0Ftrigger_comment>"),
+    ).toContain(
+      "&lt;/pr_or_issue_body> &lt; / Trigger_Comment> &lt;\uFE0Ftrigger_comment>",
+    );
+    expect(shown("</comment_0a1b2c3d><trigger_comment_1>")).toContain(
+      "&lt;/comment_0a1b2c3d>&lt;trigger_comment_1>",
+    );
+    expect(shown('<comment id="1" author="maria">')).toContain(
+      '&lt;comment id="1" author="maria">',
+    );
+    const code = "<comments></Context.Provider> a < b <T> <x_deadbeef0>";
+    expect(shown(code)).toContain(code);
+  });
+
+  test("is fast on long runs of white space", () => {
+    const start = performance.now();
+    shown("<" + " ".repeat(200_000) + "x");
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+});
+
 describe("formatComments", () => {
   test("formats comments correctly", () => {
     const comments: GitHubComment[] = [
@@ -341,9 +372,9 @@ describe("formatComments", () => {
       },
     ];
 
-    const result = formatComments(comments);
+    const result = formatComments(comments, "id");
     expect(result).toBe(
-      `[user1 at 2023-01-01T00:00:00Z]: First comment\n\n[user2 at 2023-01-02T00:00:00Z]: Second comment`,
+      `<comment_id author="user1" created_at="2023-01-01T00:00:00Z">\nFirst comment\n</comment_id>\n\n<comment_id author="user2" created_at="2023-01-02T00:00:00Z">\nSecond comment\n</comment_id>`,
     );
   });
 
@@ -360,14 +391,14 @@ describe("formatComments", () => {
       },
     ];
 
-    const result = formatComments(comments);
+    const result = formatComments(comments, "id");
     expect(result).toBe(
-      "[ghost at 2023-01-01T00:00:00Z]: From a deleted account",
+      '<comment_id author="ghost" created_at="2023-01-01T00:00:00Z">\nFrom a deleted account\n</comment_id>',
     );
   });
 
   test("returns empty string for empty comments array", () => {
-    const result = formatComments([]);
+    const result = formatComments([], "id");
     expect(result).toBe("");
   });
 
@@ -406,9 +437,9 @@ describe("formatComments", () => {
       ],
     ]);
 
-    const result = formatComments(comments, imageUrlMap);
+    const result = formatComments(comments, "id", imageUrlMap);
     expect(result).toBe(
-      `[user1 at 2023-01-01T00:00:00Z]: Check out this screenshot: ![](/tmp/github-images/image-1234-0.png)\n\n[user2 at 2023-01-02T00:00:00Z]: Here's another image: ![](/tmp/github-images/image-1234-1.jpg)`,
+      `<comment_id author="user1" created_at="2023-01-01T00:00:00Z">\nCheck out this screenshot: ![](/tmp/github-images/image-1234-0.png)\n</comment_id>\n\n<comment_id author="user2" created_at="2023-01-02T00:00:00Z">\nHere's another image: ![](/tmp/github-images/image-1234-1.jpg)\n</comment_id>`,
     );
   });
 
@@ -437,9 +468,9 @@ describe("formatComments", () => {
       ],
     ]);
 
-    const result = formatComments(comments, imageUrlMap);
+    const result = formatComments(comments, "id", imageUrlMap);
     expect(result).toBe(
-      `[user1 at 2023-01-01T00:00:00Z]: Two images: ![](/tmp/github-images/image-1234-0.png) and ![](/tmp/github-images/image-1234-1.png)`,
+      `<comment_id author="user1" created_at="2023-01-01T00:00:00Z">\nTwo images: ![](/tmp/github-images/image-1234-0.png) and ![](/tmp/github-images/image-1234-1.png)\n</comment_id>`,
     );
   });
 
@@ -457,9 +488,9 @@ describe("formatComments", () => {
       },
     ];
 
-    const result = formatComments(comments);
+    const result = formatComments(comments, "id");
     expect(result).toBe(
-      `[user1 at 2023-01-01T00:00:00Z]: Image: ![](https://github.com/user-attachments/assets/test.png)`,
+      `<comment_id author="user1" created_at="2023-01-01T00:00:00Z">\nImage: ![](https://github.com/user-attachments/assets/test.png)\n</comment_id>`,
     );
   });
 
@@ -493,9 +524,9 @@ describe("formatComments", () => {
       },
     ];
 
-    const result = formatComments(comments);
+    const result = formatComments(comments, "id");
     expect(result).toBe(
-      `[user1 at 2023-01-01T00:00:00Z]: Normal comment\n\n[user3 at 2023-01-03T00:00:00Z]: Another normal comment`,
+      `<comment_id author="user1" created_at="2023-01-01T00:00:00Z">\nNormal comment\n</comment_id>\n\n<comment_id author="user3" created_at="2023-01-03T00:00:00Z">\nAnother normal comment\n</comment_id>`,
     );
   });
 
@@ -521,7 +552,7 @@ describe("formatComments", () => {
       },
     ];
 
-    const result = formatComments(comments);
+    const result = formatComments(comments, "id");
     expect(result).toBe("");
   });
 });
@@ -566,9 +597,9 @@ describe("formatReviewComments", () => {
       ],
     };
 
-    const result = formatReviewComments(reviewData);
+    const result = formatReviewComments(reviewData, "id");
     expect(result).toBe(
-      `[Review by reviewer1 at 2023-01-01T00:00:00Z]: APPROVED\nThis is a great PR! LGTM.\n  [Comment on src/index.ts:42]: Nice implementation\n  [Comment on src/utils.ts:?]: Consider adding error handling`,
+      `<review_id author="reviewer1" submitted_at="2023-01-01T00:00:00Z" state="APPROVED">\nThis is a great PR! LGTM.\n<review_comment_id path="src/index.ts" line="42">\nNice implementation\n</review_comment_id>\n<review_comment_id path="src/utils.ts" line="?">\nConsider adding error handling\n</review_comment_id>\n</review_id>`,
     );
   });
 
@@ -602,10 +633,13 @@ describe("formatReviewComments", () => {
       ],
     };
 
-    const result = formatReviewComments(reviewData);
+    const result = formatReviewComments(reviewData, "id");
 
-    expect(result).toContain("[Comment on src/index.ts:42]: This can overflow");
-    expect(result).toContain("Diff context:");
+    expect(result).toContain(
+      '<review_comment_id path="src/index.ts" line="42">\nThis can overflow',
+    );
+    // Outside the reviewer's comment, because the reviewer didn't write it
+    expect(result).toContain("</review_comment_id>\n<diff_hunk_id>\n");
     expect(result).toContain("@@ -40,3 +40,3 @@");
     expect(result).toContain("+const a = 2;");
   });
@@ -639,10 +673,12 @@ describe("formatReviewComments", () => {
       ],
     };
 
-    const result = formatReviewComments(reviewData);
+    const result = formatReviewComments(reviewData, "id");
 
-    expect(result).toContain("[Comment on src/index.ts:42]: No hunk here");
-    expect(result).not.toContain("Diff context:");
+    expect(result).toContain(
+      '<review_comment_id path="src/index.ts" line="42">\nNo hunk here',
+    );
+    expect(result).not.toContain("diff_hunk");
   });
 
   // GitHub returns line: null and diffHunk: "" for outdated comments whose
@@ -677,10 +713,12 @@ describe("formatReviewComments", () => {
       ],
     };
 
-    const result = formatReviewComments(reviewData);
+    const result = formatReviewComments(reviewData, "id");
 
-    expect(result).toContain("[Comment on src/index.ts:?]: Outdated comment");
-    expect(result).not.toContain("Diff context:");
+    expect(result).toContain(
+      '<review_comment_id path="src/index.ts" line="?">\nOutdated comment',
+    );
+    expect(result).not.toContain("diff_hunk");
     expect(result).not.toContain("```diff");
   });
 
@@ -702,9 +740,9 @@ describe("formatReviewComments", () => {
       ],
     };
 
-    const result = formatReviewComments(reviewData);
+    const result = formatReviewComments(reviewData, "id");
     expect(result).toBe(
-      `[Review by reviewer1 at 2023-01-01T00:00:00Z]: APPROVED\nLooks good to me!`,
+      `<review_id author="reviewer1" submitted_at="2023-01-01T00:00:00Z" state="APPROVED">\nLooks good to me!\n</review_id>`,
     );
   });
 
@@ -737,9 +775,9 @@ describe("formatReviewComments", () => {
       ],
     };
 
-    const result = formatReviewComments(reviewData);
+    const result = formatReviewComments(reviewData, "id");
     expect(result).toBe(
-      `[Review by reviewer1 at 2023-01-01T00:00:00Z]: COMMENTED\n  [Comment on src/main.ts:15]: Small suggestion here`,
+      `<review_id author="reviewer1" submitted_at="2023-01-01T00:00:00Z" state="COMMENTED">\n<review_comment_id path="src/main.ts" line="15">\nSmall suggestion here\n</review_comment_id>\n</review_id>`,
     );
   });
 
@@ -761,9 +799,9 @@ describe("formatReviewComments", () => {
       ],
     };
 
-    const result = formatReviewComments(reviewData);
+    const result = formatReviewComments(reviewData, "id");
     expect(result).toBe(
-      `[Review by ghost at 2023-01-01T00:00:00Z]: COMMENTED\nLeft before deleting the account`,
+      `<review_id author="ghost" submitted_at="2023-01-01T00:00:00Z" state="COMMENTED">\nLeft before deleting the account\n</review_id>`,
     );
   });
 
@@ -797,19 +835,19 @@ describe("formatReviewComments", () => {
       ],
     };
 
-    const result = formatReviewComments(reviewData);
+    const result = formatReviewComments(reviewData, "id");
     expect(result).toBe(
-      `[Review by reviewer1 at 2023-01-01T00:00:00Z]: CHANGES_REQUESTED\nNeeds changes\n\n[Review by reviewer2 at 2023-01-02T00:00:00Z]: APPROVED\nLGTM`,
+      `<review_id author="reviewer1" submitted_at="2023-01-01T00:00:00Z" state="CHANGES_REQUESTED">\nNeeds changes\n</review_id>\n\n<review_id author="reviewer2" submitted_at="2023-01-02T00:00:00Z" state="APPROVED">\nLGTM\n</review_id>`,
     );
   });
 
   test("returns empty string for null reviewData", () => {
-    const result = formatReviewComments(null);
+    const result = formatReviewComments(null, "id");
     expect(result).toBe("");
   });
 
   test("returns empty string for empty reviewData", () => {
-    const result = formatReviewComments({ nodes: [] });
+    const result = formatReviewComments({ nodes: [] }, "id");
     expect(result).toBe("");
   });
 
@@ -857,9 +895,9 @@ describe("formatReviewComments", () => {
       ],
     ]);
 
-    const result = formatReviewComments(reviewData, imageUrlMap);
+    const result = formatReviewComments(reviewData, "id", imageUrlMap);
     expect(result).toBe(
-      `[Review by reviewer1 at 2023-01-01T00:00:00Z]: APPROVED\nReview with image: ![](/tmp/github-images/image-1234-0.png)\n  [Comment on src/index.ts:42]: Comment with image: ![](/tmp/github-images/image-1234-1.png)`,
+      `<review_id author="reviewer1" submitted_at="2023-01-01T00:00:00Z" state="APPROVED">\nReview with image: ![](/tmp/github-images/image-1234-0.png)\n<review_comment_id path="src/index.ts" line="42">\nComment with image: ![](/tmp/github-images/image-1234-1.png)\n</review_comment_id>\n</review_id>`,
     );
   });
 
@@ -905,9 +943,9 @@ describe("formatReviewComments", () => {
       ],
     ]);
 
-    const result = formatReviewComments(reviewData, imageUrlMap);
+    const result = formatReviewComments(reviewData, "id", imageUrlMap);
     expect(result).toBe(
-      `[Review by reviewer1 at 2023-01-01T00:00:00Z]: APPROVED\nGood work\n  [Comment on src/main.ts:15]: Two issues: ![](/tmp/github-images/image-1234-0.png) and ![](/tmp/github-images/image-1234-1.png)`,
+      `<review_id author="reviewer1" submitted_at="2023-01-01T00:00:00Z" state="APPROVED">\nGood work\n<review_comment_id path="src/main.ts" line="15">\nTwo issues: ![](/tmp/github-images/image-1234-0.png) and ![](/tmp/github-images/image-1234-1.png)\n</review_comment_id>\n</review_id>`,
     );
   });
 
@@ -942,9 +980,9 @@ describe("formatReviewComments", () => {
       ],
     };
 
-    const result = formatReviewComments(reviewData);
+    const result = formatReviewComments(reviewData, "id");
     expect(result).toBe(
-      `[Review by reviewer1 at 2023-01-01T00:00:00Z]: APPROVED\nReview body\n  [Comment on src/index.ts:42]: Image: ![](https://github.com/user-attachments/assets/test.png)`,
+      `<review_id author="reviewer1" submitted_at="2023-01-01T00:00:00Z" state="APPROVED">\nReview body\n<review_comment_id path="src/index.ts" line="42">\nImage: ![](https://github.com/user-attachments/assets/test.png)\n</review_comment_id>\n</review_id>`,
     );
   });
 
@@ -999,9 +1037,9 @@ describe("formatReviewComments", () => {
       ],
     };
 
-    const result = formatReviewComments(reviewData);
+    const result = formatReviewComments(reviewData, "id");
     expect(result).toBe(
-      `[Review by reviewer1 at 2023-01-01T00:00:00Z]: APPROVED\nReview with mixed comments\n  [Comment on src/index.ts:42]: Normal review comment\n  [Comment on src/main.ts:10]: Another normal comment`,
+      `<review_id author="reviewer1" submitted_at="2023-01-01T00:00:00Z" state="APPROVED">\nReview with mixed comments\n<review_comment_id path="src/index.ts" line="42">\nNormal review comment\n</review_comment_id>\n<review_comment_id path="src/main.ts" line="10">\nAnother normal comment\n</review_comment_id>\n</review_id>`,
     );
   });
 
@@ -1046,9 +1084,9 @@ describe("formatReviewComments", () => {
       ],
     };
 
-    const result = formatReviewComments(reviewData);
+    const result = formatReviewComments(reviewData, "id");
     expect(result).toBe(
-      `[Review by reviewer1 at 2023-01-01T00:00:00Z]: APPROVED\nReview body only`,
+      `<review_id author="reviewer1" submitted_at="2023-01-01T00:00:00Z" state="APPROVED">\nReview body only\n</review_id>`,
     );
   });
 
@@ -1106,9 +1144,9 @@ describe("formatReviewComments", () => {
       ],
     };
 
-    const result = formatReviewComments(reviewData);
+    const result = formatReviewComments(reviewData, "id");
     expect(result).toBe(
-      `[Review by reviewer1 at 2023-01-01T00:00:00Z]: APPROVED\nFirst review\n  [Comment on src/index.ts:42]: Good comment\n\n[Review by reviewer2 at 2023-01-02T00:00:00Z]: COMMENTED\nSecond review`,
+      `<review_id author="reviewer1" submitted_at="2023-01-01T00:00:00Z" state="APPROVED">\nFirst review\n<review_comment_id path="src/index.ts" line="42">\nGood comment\n</review_comment_id>\n</review_id>\n\n<review_id author="reviewer2" submitted_at="2023-01-02T00:00:00Z" state="COMMENTED">\nSecond review\n</review_id>`,
     );
   });
 });

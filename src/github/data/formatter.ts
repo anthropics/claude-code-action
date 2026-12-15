@@ -21,6 +21,18 @@ import {
   type TypedText,
 } from "../utils/typed-request";
 
+// Tags that start with the name of a section of the prompt, if it isn't common in code, that
+// name a comment's author, or that end in what looks like a run's ID (see formatSection).
+// White space and characters that look like it can be in the tag.
+const PROMPT_TAG =
+  /<(?=[\s\uFE0F\u2800]*(?:\/[\s\uFE0F\u2800]*)?(?:trigger_comment|pr_or_issue_body|pr_body|issue_body|formatted_context|review_comment|changed_files|diff_hunk|(?:comment|review)\s[^<>]{0,200}author\s*=|custom_instructions|\w{1,40}_[0-9a-f]{8}(?![\w-])))/gi;
+
+// Claude can take a section that someone typed for a real one, also if its tag lacks the ID
+// or has another.
+function escapePromptTags(text: string): string {
+  return text.replace(PROMPT_TAG, "&lt;");
+}
+
 // Text for the prompt from what GitHub displays. Without GitHub's rendering,
 // the text is left out, because raw Markdown isn't what people see.
 export function displayedText(
@@ -37,8 +49,10 @@ export function displayedText(
   }
   // sanitizeContent isn't used here because its Markdown and HTML strippers
   // would cut text that GitHub displays.
-  return redactGitHubTokens(
-    stripInvisibleCharacters(githubHtmlToText(html, imageUrlMap)),
+  return escapePromptTags(
+    redactGitHubTokens(
+      stripInvisibleCharacters(githubHtmlToText(html, imageUrlMap)),
+    ),
   );
 }
 
@@ -140,21 +154,42 @@ function formatPath(path: string): string {
   }).join("");
 }
 
+/**
+ * Wraps text from GitHub in a tag for the prompt. The tag's name ends in the run's random
+ * ID, so nobody who wrote text on GitHub can have typed a tag that ends this one.
+ */
+export function formatSection(
+  tagId: string,
+  name: string,
+  text: string,
+  attributes: Record<string, string | number> = {},
+): string {
+  const start = Object.entries(attributes)
+    .map(([key, value]) => ` ${key}="${value}"`)
+    .join("");
+  return `<${name}_${tagId}${start}>\n${text}\n</${name}_${tagId}>`;
+}
+
 export function formatComments(
   comments: GitHubComment[],
+  tagId: string,
   imageUrlMap?: Map<string, string>,
 ): string {
   return comments
     .filter((comment) => !comment.isMinimized)
     .map((comment) => {
       const body = displayedText(comment.body, comment.bodyHTML, imageUrlMap);
-      return `[${comment.author?.login ?? "ghost"} at ${comment.createdAt}]: ${body}`;
+      return formatSection(tagId, "comment", body, {
+        author: comment.author?.login ?? "ghost",
+        created_at: comment.createdAt,
+      });
     })
     .join("\n\n");
 }
 
 export function formatReviewComments(
   reviewData: { nodes: GitHubReview[] } | null,
+  tagId: string,
   imageUrlMap?: Map<string, string>,
 ): string {
   if (!reviewData || !reviewData.nodes) {
@@ -162,44 +197,44 @@ export function formatReviewComments(
   }
 
   const formattedReviews = reviewData.nodes.map((review) => {
-    let reviewOutput = `[Review by ${review.author?.login ?? "ghost"} at ${review.submittedAt}]: ${review.state}`;
+    const parts: string[] = [];
 
     if (review.body && review.body.trim()) {
-      reviewOutput += `\n${displayedText(review.body, review.bodyHTML, imageUrlMap)}`;
+      parts.push(displayedText(review.body, review.bodyHTML, imageUrlMap));
     }
 
-    if (
-      review.comments &&
-      review.comments.nodes &&
-      review.comments.nodes.length > 0
-    ) {
-      const comments = review.comments.nodes
-        .filter((comment) => !comment.isMinimized)
-        .map((comment) => {
-          const body = displayedText(
-            comment.body,
-            comment.bodyHTML,
-            imageUrlMap,
-          );
-
-          let formatted = `  [Comment on ${formatPath(comment.path)}:${comment.line || "?"}]: ${body}`;
-
-          // The diff hunk is the code the comment was left on. Without it the
-          // comment arrives without the context it was written against.
-          if (comment.diffHunk) {
-            const diffHunk = sanitizeContent(comment.diffHunk);
-            formatted += `\n  Diff context:\n\`\`\`diff\n${diffHunk}\n\`\`\``;
-          }
-
-          return formatted;
-        })
-        .join("\n");
-      if (comments) {
-        reviewOutput += `\n${comments}`;
+    for (const comment of review.comments?.nodes ?? []) {
+      if (comment.isMinimized) continue;
+      parts.push(
+        formatSection(
+          tagId,
+          "review_comment",
+          displayedText(comment.body, comment.bodyHTML, imageUrlMap),
+          {
+            path: formatPath(comment.path).replaceAll('"', "\\u{22}"),
+            line: comment.line || "?",
+          },
+        ),
+      );
+      // The diff hunk is the code the comment was left on. Without it the
+      // comment arrives without the context it was written against. The reviewer
+      // didn't write it, so it isn't in their comment's tag.
+      if (comment.diffHunk) {
+        parts.push(
+          formatSection(
+            tagId,
+            "diff_hunk",
+            escapePromptTags(sanitizeContent(comment.diffHunk)),
+          ),
+        );
       }
     }
 
-    return reviewOutput;
+    return formatSection(tagId, "review", parts.join("\n"), {
+      author: review.author?.login ?? "ghost",
+      submitted_at: review.submittedAt,
+      state: review.state,
+    });
   });
 
   return formattedReviews.join("\n\n");
