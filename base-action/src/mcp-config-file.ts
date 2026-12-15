@@ -7,6 +7,21 @@ type ExtraArgs = Record<string, string | null>;
 
 const FLAG = "mcp-config";
 
+// Like the CLI, which takes anything else as the path of a file
+function isJson(value: string): boolean {
+  try {
+    return value.trim().startsWith("{") && !!JSON.parse(value);
+  } catch {
+    return false;
+  }
+}
+
+// A wrapper can run Claude Code as another user or in a container, where it can't read the
+// action's files. Where people without write access can start runs, it has to.
+const mayNotReadFiles = () =>
+  !!process.env.INPUT_PATH_TO_CLAUDE_CODE_EXECUTABLE &&
+  !process.env.ALLOWED_NON_WRITE_USERS;
+
 /**
  * Moves the configuration of MCP servers, which can hold tokens, out of Claude Code's
  * arguments to a file. Call remove once Claude Code has read it.
@@ -15,11 +30,13 @@ export function moveMcpConfigToFile(extraArgs: ExtraArgs | undefined): {
   extraArgs: ExtraArgs | undefined;
   remove: () => void;
 } {
+  if (!extraArgs || mayNotReadFiles()) return { extraArgs, remove: () => {} };
+
   let directory: string | undefined;
   const remove = () => {
-    process.off("exit", remove);
     try {
       if (directory) rmSync(directory, { recursive: true, force: true });
+      process.off("exit", remove);
     } catch {
       core.warning("Could not delete the file that holds the MCP config");
     }
@@ -27,8 +44,7 @@ export function moveMcpConfigToFile(extraArgs: ExtraArgs | undefined): {
 
   let count = 0;
   const toFile = (value: string): string => {
-    // It can also be the path of a file
-    if (!value.trim().startsWith("{")) return value;
+    if (!isJson(value)) return value;
     if (!directory) {
       const temp = process.env.RUNNER_TEMP || tmpdir();
       directory = mkdtempSync(join(temp, "claude-mcp-config-"));
@@ -40,20 +56,20 @@ export function moveMcpConfigToFile(extraArgs: ExtraArgs | undefined): {
   };
 
   try {
-    const entries = Object.entries(extraArgs ?? {}).map(([flag, value]) => {
+    const entries = Object.entries(extraArgs).map(([flag, value]) => {
       if (flag === FLAG && value) return [flag, toFile(value)];
       // Written as --mcp-config={...}
-      const inline = flag.startsWith(`${FLAG}=`);
-      return inline
+      const isInline = flag.startsWith(`${FLAG}=`);
+      return isInline
         ? [`${FLAG}=${toFile(flag.slice(FLAG.length + 1))}`, value]
         : [flag, value];
     });
-    return {
-      extraArgs: extraArgs && (Object.fromEntries(entries) as ExtraArgs),
-      remove,
-    };
-  } catch (error) {
+    return { extraArgs: Object.fromEntries(entries), remove };
+  } catch {
     remove();
-    throw error;
+    core.warning(
+      "Could not write the MCP config to a file, so it is in Claude Code's arguments",
+    );
+    return { extraArgs, remove: () => {} };
   }
 }

@@ -10,18 +10,19 @@ import { moveMcpConfigToFile } from "../src/mcp-config-file";
 const CONFIG = '{"mcpServers":{"a":{"command":"b","env":{"TOKEN":"c"}}}}';
 
 describe("moveMcpConfigToFile", () => {
-  const originalRunnerTemp = process.env.RUNNER_TEMP;
+  const originalEnv = { ...process.env };
   let temp: string;
 
   beforeEach(() => {
     temp = mkdtempSync(join(tmpdir(), "mcp-config-"));
     process.env.RUNNER_TEMP = temp;
+    delete process.env.INPUT_PATH_TO_CLAUDE_CODE_EXECUTABLE;
+    delete process.env.ALLOWED_NON_WRITE_USERS;
   });
 
   afterEach(() => {
     rmSync(temp, { recursive: true, force: true });
-    if (originalRunnerTemp === undefined) delete process.env.RUNNER_TEMP;
-    else process.env.RUNNER_TEMP = originalRunnerTemp;
+    process.env = { ...originalEnv };
   });
 
   test("moves the config to a file that only this user can read", () => {
@@ -58,10 +59,28 @@ describe("moveMcpConfigToFile", () => {
     undefined,
     {},
     { "mcp-config": "/a/config.json" },
+    { "mcp-config": "{a}/config.json" },
     { "mcp-config=/a/config.json": null },
   ])("leaves other arguments as they are: %p", (args) => {
     expect(moveMcpConfigToFile(args).extraArgs).toEqual(args);
     expect(readdirSync(temp)).toEqual([]);
+  });
+
+  test("leaves it where a wrapper for Claude Code may not read files", () => {
+    process.env.INPUT_PATH_TO_CLAUDE_CODE_EXECUTABLE = "/a/claude";
+    const args = { "mcp-config": CONFIG };
+    expect(moveMcpConfigToFile(args).extraArgs).toEqual(args);
+
+    process.env.ALLOWED_NON_WRITE_USERS = "*";
+    const { extraArgs, remove } = moveMcpConfigToFile(args);
+    expect(extraArgs).not.toEqual(args);
+    remove();
+  });
+
+  test("leaves it where the file can't be written", () => {
+    process.env.RUNNER_TEMP = join(temp, "missing");
+    const args = { "mcp-config": CONFIG };
+    expect(moveMcpConfigToFile(args).extraArgs).toEqual(args);
   });
 
   test("deletes the file when the process exits first", () => {
