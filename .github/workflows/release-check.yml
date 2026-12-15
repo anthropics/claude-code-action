@@ -80,7 +80,7 @@ jobs:
 
       - name: Run the action
         id: claude
-        uses: anthropics/claude-code-action@b9c448ed64537373a473d58ce0e53fb4896bd330
+        uses: anthropics/claude-code-action@492f68a8711f569f6f4c47a2005292a1bd48bdcd
         with:
           github_token: ${{ github.token }}
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -155,7 +155,7 @@ jobs:
         run: |
           git clone -q "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/action"
           cd "$RUNNER_TEMP/action"
-          git checkout -q b9c448ed64537373a473d58ce0e53fb4896bd330
+          git checkout -q 492f68a8711f569f6f4c47a2005292a1bd48bdcd
           bun install --production
           yq '.runs.steps[] | select(.id == "run") | .run' action.yml > "$RUNNER_TEMP/run.sh"
           repo="repos/$GITHUB_REPOSITORY"
@@ -206,7 +206,7 @@ jobs:
 
   # The action on Windows and macOS, with a stand-in for the model, against the last release for comparison
   platform:
-    name: ${{ matrix.os }} ${{ matrix.version }}
+    name: ${{ matrix.os }} ${{ matrix.version }} ${{ matrix.bun }}
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz' && github.event.label.name == 'windows'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -217,8 +217,13 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        os: [windows-latest, macos-latest]
-        version: [last-release, main]
+        include:
+          - { os: macos-latest, version: main }
+          - { os: macos-latest, version: main, bun: path }
+          - { os: macos-latest, version: main, bun: wrapper }
+          - { os: windows-latest, version: main }
+          - { os: ubuntu-latest, version: main, bun: path }
+          - { os: ubuntu-latest, version: main, bun: wrapper }
     defaults:
       run:
         shell: bash
@@ -254,6 +259,23 @@ jobs:
           & ([scriptblock]::Create((irm https://claude.ai/install.ps1))) 2.1.347
           "CLAUDE_EXE=$env:USERPROFILE\.local\bin\claude.exe" >> $env:GITHUB_ENV
 
+      # A Bun of the workflow's own: the program itself, or a wrapper that closes what it inherits
+      - name: Choose Bun
+        if: matrix.bun
+        env:
+          KIND: ${{ matrix.bun }}
+        run: |
+          bash --version | head -1
+          real=$(command -v bun)
+          if [ "$KIND" = wrapper ]; then
+            mkdir "$RUNNER_TEMP/wrapper"
+            printf '#!%s\nimport subprocess, sys\nsys.exit(subprocess.run(["%s", *sys.argv[1:]]).returncode)\n' "$(command -v python3)" "$real" > "$RUNNER_TEMP/wrapper/bun"
+            chmod +x "$RUNNER_TEMP/wrapper/bun"
+            real="$RUNNER_TEMP/wrapper/bun"
+          fi
+          "$real" --version
+          echo "BUN_PATH=$real" >> "$GITHUB_ENV"
+
       - name: Run the last release
         if: matrix.version == 'last-release'
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
@@ -266,11 +288,12 @@ jobs:
 
       - name: Run main
         if: matrix.version == 'main'
-        uses: anthropics/claude-code-action@b9c448ed64537373a473d58ce0e53fb4896bd330
+        uses: anthropics/claude-code-action@492f68a8711f569f6f4c47a2005292a1bd48bdcd
         with:
           github_token: ${{ github.token }}
           anthropic_api_key: not-a-key
           path_to_claude_code_executable: ${{ env.CLAUDE_EXE }}
+          path_to_bun_executable: ${{ env.BUN_PATH }}
           prompt: Release check
           claude_args: --allowedTools Bash
 
