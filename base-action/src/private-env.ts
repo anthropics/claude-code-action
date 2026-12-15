@@ -2,7 +2,7 @@ import { closeSync, fstatSync, readFileSync } from "fs";
 
 /**
  * Takes in the variables that action.yml passes through a pipe, which keeps them out of
- * the environment that the process starts with. Returns whether it got any.
+ * the environment that the process starts with. Returns whether there was a pipe.
  */
 export function readPrivateEnv(): boolean {
   const fd = Number(process.env.ACTION_PRIVATE_ENV_FD);
@@ -25,5 +25,5 @@ export function readPrivateEnv(): boolean {
     const value = entry.slice(end + 1);
     if (end > 0 && value) process.env[entry.slice(0, end)] = value;
   }
-  return entries !== "";
+  return true;
 }

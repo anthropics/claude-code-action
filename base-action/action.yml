@@ -195,13 +195,16 @@ runs:
         open_pipe='exec 3< <(for name in "${private_env[@]}"; do printf "%s=%s\0" "$name" "${!name}"; done)'
         can_use_pipe() (
           unset "${private_env[@]}"
-          private_env=(ACTION_PRIVATE_ENV_CHECK)
-          ACTION_PRIVATE_ENV_CHECK=pipe-works
+          private_env=()
           eval "$open_pipe" || exit 1
           [ -n "$INPUT_PATH_TO_BUN_EXECUTABLE" ] || exit 0
+          # In the action's directory, because Bun takes settings from the one it starts in
+          bun="$(type -P bun)"
+          [[ "$bun" = /* ]] || bun="$PWD/$bun"
+          cd "$GITHUB_ACTION_PATH" || exit 1
           # Bun answers in two places, because a wrapper can hide one of them. The limit
           # is for a wrapper that leaves a process behind, which keeps them open.
-          { ACTION_PRIVATE_ENV_FD=3 bun run ${GITHUB_ACTION_PATH}/src/check-private-env.ts 4>&1 || true; } | {
+          { ACTION_PRIVATE_ENV_FD=3 "$bun" run ${GITHUB_ACTION_PATH}/src/check-private-env.ts 4>&1 || true; } | {
             while read -r -t 120 line; do
               [ "$line" != pipe-works ] || exit 0
             done

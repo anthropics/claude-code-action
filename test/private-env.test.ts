@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "fs";
@@ -120,6 +121,19 @@ describe.skipIf(process.platform === "win32")("private environment", () => {
       const result = run(action, "Linux", wrapped);
       expect(result.exposed).toBe(false);
       expect(result.hasWarning).toBe(false);
+    });
+
+    test(`${action} tries Bun in the action's directory`, () => {
+      useBun(
+        `case "$*" in *check-private-env*) pwd >'${join(dir, "log")}' ;; esac`,
+      );
+      const PATH = `./:${process.env.PATH}`;
+      const result = run(action, "Linux", { ...wrapped, PATH }, undefined, dir);
+      expect(result.exposed).toBe(false);
+      expect(result.hasWarning).toBe(false);
+      expect(realpathSync(readFileSync(join(dir, "log"), "utf8").trim())).toBe(
+        realpathSync(dirname(join(import.meta.dir, action))),
+      );
     });
 
     test(`${action} runs nothing but Bun from the PATH`, () => {
