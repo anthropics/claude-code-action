@@ -1114,8 +1114,8 @@ describe("formatReviewComments", () => {
 });
 
 describe("formatTypedText", () => {
-  const read = (html: string | undefined, isShown = false) => ({
-    html,
+  const read = (isShown = false) => ({
+    isRendered: true,
     isShown,
     hasRequest: true,
     request: undefined,
@@ -1124,11 +1124,7 @@ describe("formatTypedText", () => {
 
   test("keeps text as typed if the page shows all of it", () => {
     expect(
-      formatTypedText(
-        "@claude fix:\n    a\n      b",
-        read("", true),
-        new Map(),
-      ),
+      formatTypedText("@claude fix:\n    a\n      b", read(true), new Map()),
     ).toBe("@claude fix:\n    a\n      b");
   });
 
@@ -1137,69 +1133,39 @@ describe("formatTypedText", () => {
     expect(
       formatTypedText(
         `@claude fix ![image](${url})`,
-        read("", true),
+        read(true),
         new Map([[url, "/tmp/github-images/a.png"]]),
       ),
     ).toBe("@claude fix ![image](/tmp/github-images/a.png)");
   });
 
-  test("otherwise writes what the page shows, and which tags are missing", () => {
-    const result = formatTypedText(
-      "@claude fix <!-- note --> List<string>",
-      { ...read("<p>@claude fix  List</p>"), droppedTags: ["List<string>"] },
-      new Map(),
-    );
-    expect(result).toStartWith("@claude fix  List\n\n(GitHub doesn't display");
-    expect(result).toContain("`List<string>`");
-    expect(result).not.toContain("note -->");
-  });
-
-  test("adds what a quote hides outside itself", () => {
-    const result = formatTypedText(
-      "> a\n> <!--\n\nb",
-      {
-        ...read("<blockquote><p>a</p></blockquote>"),
-        unquoted: { html: "<p>b</p>" },
-      },
-      new Map(),
-    );
-    expect(result).toMatch(/^> a\n\n\(A quote can hide .+\)\n\nb$/);
-  });
-
-  test("keeps the source of a diagram", () => {
+  test("otherwise takes out known hidden forms, and keeps the person's words", () => {
     expect(
       formatTypedText(
-        "```mermaid\ngraph TD\n```",
-        read(
-          '<section data-type="mermaid"><pre lang="mermaid">graph TD</pre></section>',
-        ),
+        "> a\n> <!--\n\n@claude fix List<string><!-- b -->",
+        read(),
         new Map(),
       ),
-    ).toContain("graph TD");
-  });
-
-  test("points an image to its downloaded file, whatever its title was", () => {
-    const url =
-      "https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555";
+    ).not.toContain("<!-- b");
     expect(
       formatTypedText(
-        `![a](${url} "Screenshot")`,
-        read(`<p><img src="${url}" alt="a" title="Screenshot"></p>`),
-        new Map([[`${url} "Screenshot"`, "/tmp/a.png"]]),
+        "@claude don't use List<string> <!-- b -->\n> <!--\n\nplease",
+        read(),
+        new Map(),
       ),
-    ).toBe("![](/tmp/a.png)");
+    ).toMatch(/^@claude don't use List<string> [^]*please$/);
   });
 
   test("cleans the text if GitHub couldn't render it", () => {
-    expect(
-      formatTypedText("fix <!-- note -->this", read(undefined), new Map()),
-    ).toBe("fix this");
+    expect(formatTypedText("fix <!-- note -->this", read(), new Map())).toBe(
+      "fix this",
+    );
     const url =
       "https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555";
     expect(
       formatTypedText(
         `see ![](${url})`,
-        read(undefined),
+        read(),
         new Map([[url, "/tmp/a.png"]]),
       ),
     ).toBe("see ![](/tmp/a.png)");

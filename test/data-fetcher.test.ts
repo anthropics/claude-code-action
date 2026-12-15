@@ -2102,7 +2102,7 @@ describe("GitHub's rendering of the body", () => {
     });
 
     expect(result.typedText?.request).toBe("/fix `it`");
-    expect(result.typedText?.html).toBe("<p>@claude /fix `it`</p>");
+    expect(result.typedText?.isRendered).toBe(true);
   });
 });
 

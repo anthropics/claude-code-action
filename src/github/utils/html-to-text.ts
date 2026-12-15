@@ -182,8 +182,6 @@ export function isNotDisplayed(el: HTMLRewriterTypes.Element): boolean {
 export function githubHtmlToText(
   html: string,
   imageUrlMap?: Map<string, string>,
-  // Whether to write the source of diagrams and the like, which the page draws
-  { withDrawn = false } = {},
 ): string {
   type Frame = {
     tag: string;
@@ -252,7 +250,7 @@ export function githubHtmlToText(
       return;
     }
     const highlight = highlightOf(className);
-    const drawn = !withDrawn && isDrawn(el);
+    const drawn = isDrawn(el);
     if (drawn || isNotDisplayed(el)) {
       if (drawn) write(tag === "math-renderer" ? "[math]" : "\n[diagram]\n");
       if (el.canHaveContent) {

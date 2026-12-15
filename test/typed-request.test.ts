@@ -133,26 +133,6 @@ describe("readTypedText", () => {
     expect(await request("@claude a\rb", "")).toBeUndefined();
   });
 
-  test("has what a quote hides outside itself", async () => {
-    const text = "> a\n> <!--\n\n@claude don't do this";
-    const render = async (markdown: string) =>
-      markdown.includes("<!--")
-        ? "<blockquote><p>a</p></blockquote>"
-        : "<p>@claude don't do this</p>";
-    const result = await readTypedText(text, "@claude", render);
-    expect(result.request).toBeUndefined();
-    expect(result.unquoted?.html).toBe("<p>@claude don't do this</p>");
-
-    const closed = await readTypedText(
-      "> a <!-- b -->\n\n@claude c",
-      "@claude",
-      async (markdown) =>
-        `${markdown.includes("> a") ? "<blockquote><p>a</p></blockquote>" : ""}<p>@claude c</p>`,
-    );
-    expect(closed.isShown).toBe(false);
-    expect(closed.unquoted).toBeUndefined();
-  });
-
   test("lists a mention that another one or a quotation mark hides", async () => {
     const link = "[b](https://e.test/#é@x。@/c)";
     const result = await read(
@@ -197,14 +177,6 @@ describe("readTypedText", () => {
         "<p><code>@claude{} a</code></p><p>@claude{} /c</p>",
       ),
     ).toBe("/c");
-  });
-
-  test("lists tag-like text that the page leaves out", async () => {
-    const { droppedTags } = await read(
-      "@claude use Promise<void>, <Foo /> and `Set<a>` <b>x</b> <i title='c'>\n> <Bar>\n<!-- <Baz> -->",
-      "<p>@claude{} use Promise,  and <code>Set&lt;a&gt;</code> <b>x</b> <i></i></p><blockquote></blockquote>",
-    );
-    expect(droppedTags).toEqual(["Promise<void>", "<Foo />"]);
   });
 
   test("knows tags that fold text", async () => {
@@ -299,7 +271,11 @@ describe("readTypedText", () => {
         const phrase = mark ? `@Claude${mark}` : link("claude");
         return `<p>${phrase} /fix <code>a</code> with ${link("bob")}</p>`;
       }),
-    ).toMatchObject({ isShown: true, request: "/fix `a` with @Bob" });
+    ).toMatchObject({
+      isShown: true,
+      request: "/fix `a` with @Bob",
+      quotedMentions: [],
+    });
   });
 
   test("doesn't run a command without a part that isn't shown", async () => {

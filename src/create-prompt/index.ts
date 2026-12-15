@@ -942,6 +942,8 @@ const DEFAULT_REQUEST = "Please follow the instructions above.";
  * What isn't plainly one of those counts as a file.
  */
 function canBeFile(mention: string): boolean {
+  // A name in quotation marks can go on after a space.
+  if (/^["'\\]/.test(mention)) return true;
   // A command's arguments lose these.
   const name = mention.replace(/["'\\]/g, "").toLowerCase();
   const isName = /^[a-z0-9][!-~]*$/.test(name);
@@ -1003,11 +1005,11 @@ export function extractUserRequestFromContext(
       ? "a quote, code or a link in it mentions a file with @"
       : typedText.isShown
         ? "it isn't clear where that person's request starts or ends"
-        : typedText.html === undefined
+        : !typedText.isRendered
           ? "GitHub couldn't render it"
           : "GitHub's page doesn't show all of it as that person's own words";
     core.warning(
-      `The text after the trigger phrase isn't used as a command, and files mentioned in it aren't attached, because ${reason}. Claude still reads what the page shows of it. See docs/security.md in anthropics/claude-code-action.`,
+      `The text after the trigger phrase isn't used as a command, and files mentioned in it aren't attached, because ${reason}. Claude still reads it. See docs/security.md in anthropics/claude-code-action.`,
     );
   }
   return defaultRequest;

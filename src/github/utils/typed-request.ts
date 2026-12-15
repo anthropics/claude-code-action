@@ -27,8 +27,8 @@ import { stripInvisibleCharacters } from "./sanitizer";
 export type Render = (markdown: string) => Promise<string | undefined>;
 
 export type TypedText = {
-  /** What GitHub shows. It isn't there if that can't be rendered, or isn't needed. */
-  html: string | undefined;
+  /** Whether GitHub could render it, if that was needed. */
+  isRendered: boolean;
   /** Whether the page shows everything that was typed. */
   isShown: boolean;
   /** Whether text follows the trigger phrase, shown or not. */
@@ -41,16 +41,6 @@ export type TypedText = {
    * somebody else's.
    */
   quotedMentions: string[];
-  /**
-   * What GitHub shows for the text without the lines of its quotes, if that isn't all on the
-   * page. A quote can hide more than itself, such as with a comment that it doesn't close.
-   */
-  unquoted?: { html: string | undefined };
-  /**
-   * What the person typed outside quotes that the page leaves out because it reads as an
-   * HTML tag, such as `Promise<void>`.
-   */
-  droppedTags?: string[];
 };
 
 // More phrases than this are not looked at.
@@ -70,7 +60,7 @@ export async function readTypedText(
   const hasRequest = !!typed;
   if (isPlain(text)) {
     return {
-      html: undefined,
+      isRendered: true,
       isShown: true,
       hasRequest,
       request: (phrases[0] === first && !hasLoneReturn && typed) || undefined,
@@ -91,7 +81,7 @@ export async function readTypedText(
   ]);
   if (html === undefined) {
     return {
-      html,
+      isRendered: false,
       isShown: false,
       hasRequest,
       request: undefined,
@@ -107,33 +97,12 @@ export async function readTypedText(
     found?.shownEnd === undefined || (await endsPage(found.shownEnd));
   const isShown = compare(text, 0, page, 0).end === text.length;
   return {
-    html,
+    isRendered: true,
     isShown,
     hasRequest,
     request: isWhole ? found?.request : undefined,
     quotedMentions: found?.quotedMentions ?? [],
-    droppedTags: isShown ? undefined : findDroppedTags(text, page),
-    unquoted: isShown ? undefined : await showUnquoted(),
   };
-
-  /** See unquoted. */
-  async function showUnquoted(): Promise<TypedText["unquoted"]> {
-    const lines = text.split("\n");
-    const unquoted = lines.map((line) => (QUOTED_LINE.test(line) ? "" : line));
-    if (unquoted.every((line, i) => line === lines[i])) return undefined;
-    const html = await render(unquoted.join("\n"));
-    if (html !== undefined) {
-      const expected = readPage(html);
-      const shown = page.text
-        .split("")
-        .filter((_, i) => !page.isQuote[i])
-        .join("");
-      const hasAll =
-        shown === expected.text && page.images.length >= expected.images.length;
-      if (hasAll) return undefined;
-    }
-    return { html };
-  }
 
   /**
    * Whether what comes before `end` in the text is the last that the page shows, rather
@@ -161,29 +130,6 @@ function isPlain(text: string): boolean {
     !text.includes("\uFE0F") &&
     stripInvisibleCharacters(text) === text
   );
-}
-
-const MAX_DROPPED_TAGS = 20;
-// Without attributes, which can hide anything.
-const TAG_LIKE =
-  /[\w.]{0,60}<\/?([A-Za-z][\w.]{0,40})(?:\[\])?(?:, ?[\w.]{1,40}){0,5} ?\/?>/g;
-// Tags that GitHub knows. These work as tags, or were meant to.
-const HTML_TAG =
-  /^(?:a|abbr|b|bdo|blockquote|body|br|caption|center|cite|code|col|dd|del|details|dfn|div|dl|dt|em|figcaption|figure|font|footer|form|h[1-6]|head|header|hr|html|i|img|input|ins|kbd|li|main|mark|nav|ol|p|picture|pre|q|rp|rt|ruby|s|samp|script|section|small|source|span|strike|strong|style|sub|summary|sup|table|tbody|td|textarea|tfoot|th|thead|time|title|tr|tt|u|ul|video|wbr)$/;
-
-function findDroppedTags(text: string, page: Page): string[] {
-  const unquoted = text
-    .split("\n")
-    .filter((line) => !QUOTED_LINE.test(line))
-    .join("\n")
-    .replace(/<!--[^]*?(?:-->|$)/g, "");
-  const tags = [...unquoted.matchAll(TAG_LIKE)]
-    .filter(([tag, name]) => {
-      const isShown = page.text.includes(tag.replace(/\s+/g, ""));
-      return !HTML_TAG.test(name!) && !isShown;
-    })
-    .map(([tag]) => tag);
-  return [...new Set(tags)].slice(0, MAX_DROPPED_TAGS);
 }
 
 /** Where a trigger phrase ends, and whether it starts a run, as in checkContainsTrigger. */
@@ -536,7 +482,7 @@ function compare(
   };
   const show = (length: number, newPosition: number) => {
     // Such as in a link's URL, which the page doesn't show
-    for (let at = i; length > 1 && at < i + length; at++) addMention(at);
+    for (let at = i + 1; at < i + length; at++) addMention(at);
     i += length;
     position = newPosition;
     shownEnd = i;

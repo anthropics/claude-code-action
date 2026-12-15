@@ -20,7 +20,6 @@ export function displayedText(
   body: string,
   html: string | undefined,
   imageUrlMap?: Map<string, string>,
-  options?: { withDrawn?: boolean },
 ): string {
   if (html === undefined) {
     if (!body.trim()) return "";
@@ -32,7 +31,7 @@ export function displayedText(
   // sanitizeContent isn't used here because its Markdown and HTML strippers
   // would cut text that GitHub displays.
   return redactGitHubTokens(
-    stripInvisibleCharacters(githubHtmlToText(html, imageUrlMap, options)),
+    stripInvisibleCharacters(githubHtmlToText(html, imageUrlMap)),
   );
 }
 
@@ -75,39 +74,23 @@ export function formatBody(
   return displayedText(body, bodyHTML, imageUrlMap);
 }
 
-/** The text that can hold the request, which the person who triggered the run typed. */
+/**
+ * The text that can hold the request, which the person who triggered the run typed. Where
+ * the page doesn't show all of it, what is missing can be their own words, because other
+ * people's text in it can hide more than itself. So only known hidden forms are taken out.
+ */
 export function formatTypedText(
   text: string,
   typedText: TypedText | undefined,
   imageUrlMap: Map<string, string>,
 ): string {
-  if (typedText?.isShown || typedText?.html === undefined) {
-    for (const [originalUrl, localPath] of imageUrlMap) {
-      text = text.replaceAll(originalUrl, localPath);
-    }
-    // As typed it keeps its indentation.
-    return typedText?.isShown
-      ? redactGitHubTokens(text.replace(/\r\n?/g, "\n"))
-      : sanitizeContent(text);
+  for (const [originalUrl, localPath] of imageUrlMap) {
+    text = text.replaceAll(originalUrl, localPath);
   }
-  const displayed = displayedText(text, typedText.html, imageUrlMap, {
-    withDrawn: true,
-  });
-  const parts = [displayed];
-  if (typedText.unquoted) {
-    parts.push(
-      "(A quote can hide text that follows it. Without the lines that start with >, this text reads as follows.)",
-      displayedText(text, typedText.unquoted.html, imageUrlMap, {
-        withDrawn: true,
-      }),
-    );
-  }
-  if (typedText.droppedTags?.length) {
-    parts.push(
-      `(GitHub doesn't display text that reads as an HTML tag outside code. This person typed these, which are missing above: ${typedText.droppedTags.map((tag) => `\`${tag}\``).join(", ")})`,
-    );
-  }
-  return parts.join("\n\n");
+  // As typed it keeps its indentation.
+  return typedText?.isShown
+    ? redactGitHubTokens(text.replace(/\r\n?/g, "\n"))
+    : sanitizeContent(text);
 }
 
 // A file's name for the prompt. Git allows nearly any character in a name, so

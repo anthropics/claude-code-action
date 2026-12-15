@@ -1490,7 +1490,7 @@ describe("prepareContext validation errors", () => {
 describe("extractUserRequestFromContext", () => {
   const DEFAULT = "Please follow the instructions above.";
   const typedText = {
-    html: "",
+    isRendered: true,
     isShown: true,
     hasRequest: true,
     request: "/deploy now" as string | undefined,
@@ -1561,6 +1561,8 @@ describe("extractUserRequestFromContext", () => {
     const outside = [
       "/etc/a",
       "~/a",
+      '"a',
+      '"a b/../../c',
       "a/../../b",
       "../a",
       '"a b"',
