@@ -22,7 +22,7 @@ import {
   actionDenyRules,
   clearSessionState,
   disableGitPrograms,
-  hideOriginToken,
+  hideGitTokens,
   mixHomeDenyRules,
   pinPushBranch,
   pinRestoredPaths,
@@ -804,7 +804,7 @@ describe("session guard", () => {
     });
   });
 
-  describe("hideOriginToken", () => {
+  describe("hideGitTokens", () => {
     const TOKEN_URL =
       "https://x-access-token:the-token@example.com:8443/o/r.git";
     const config = () =>
@@ -828,7 +828,7 @@ describe("session guard", () => {
     });
 
     test("keeps the token out of the config, and gives it to git", () => {
-      hideOriginToken("the-token");
+      hideGitTokens("the-token", "https://example.com:8443");
       expect(config()).not.toContain("the-token");
       expect(git("config", "remote.origin.url").trim()).toBe(
         "https://x-access-token@example.com:8443/o/r.git",
@@ -839,7 +839,7 @@ describe("session guard", () => {
     });
 
     test("gives git GH_TOKEN where the session's own variable is removed", () => {
-      hideOriginToken("the-token");
+      hideGitTokens("the-token", "https://example.com:8443");
       expect(
         fill("username=x-access-token\n", {
           CLAUDE_ACTION_GIT_TOKEN: "",
@@ -849,12 +849,12 @@ describe("session guard", () => {
     });
 
     test("leaves other URLs on the server to the credentials set for them", () => {
-      hideOriginToken("the-token");
+      hideGitTokens("the-token", "https://example.com:8443");
       expect(fill("")).toContain("password=other\n");
     });
 
     test("gives the token to a submodule with a URL relative to origin's", () => {
-      hideOriginToken("the-token");
+      hideGitTokens("the-token", "https://example.com:8443");
       process.chdir(dir);
       expect(fill("username=x-access-token\n")).toContain(
         "password=the-token\n",
@@ -863,9 +863,169 @@ describe("session guard", () => {
 
     test("keeps the token out even where global config can't be written", () => {
       process.env.GIT_CONFIG_GLOBAL = join(dir, "missing", "config");
-      hideOriginToken("the-token");
+      hideGitTokens("the-token", "https://example.com:8443");
       expect(config()).not.toContain("the-token");
       expect(warnings()).toHaveLength(1);
+    });
+
+    describe("with the header of actions/checkout", () => {
+      const KEY = "http.https://example.com:8443/.extraheader";
+      const header = (token: string) =>
+        `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+      const hide = () => hideGitTokens("the-token", "https://example.com:8443");
+      let file: string;
+
+      beforeEach(() => {
+        process.env.RUNNER_TEMP = dir;
+        file = join(dir, "git-credentials-1.config");
+        git("config", "--file", file, KEY, header("checkout-token"));
+        // As checkout v6 does, also for a path that doesn't exist
+        const gitDir = join(realpathSync(dir), "repo", ".git");
+        git("config", `includeIf.gitdir:${gitDir}.path`, file);
+        git("config", "includeIf.gitdir:/github/workspace/.git.path", file);
+      });
+
+      test("takes it out of the included file", () => {
+        expect(git("config", "--get", KEY)).toContain("basic");
+        hide();
+        expect(() => git("config", "--get", KEY)).toThrow();
+        expect(readFileSync(file, "utf8")).not.toContain("basic");
+      });
+
+      test("takes it out of the repository's config", () => {
+        git(
+          "config",
+          "--unset-all",
+          `includeIf.gitdir:${join(realpathSync(dir), "repo", ".git")}.path`,
+        );
+        git("config", KEY, header("checkout-token"));
+        hide();
+        expect(config()).not.toContain("basic");
+        expect(fill("")).toContain("password=checkout-token\n");
+      });
+
+      test("git keeps using its token, for the server and only here", () => {
+        hide();
+        for (const username of ["username=x-access-token\n", ""]) {
+          expect(fill(username)).toContain("password=checkout-token\n");
+        }
+        process.chdir(dir);
+        expect(fill("")).toContain("password=other\n");
+        expect(fill("username=x-access-token\n")).toContain(
+          "password=the-token\n",
+        );
+      });
+
+      test("a submodule that shares the header keeps its token", () => {
+        const helperKey = "credential.https://example.com:8443.helper";
+        const [shared, other] = ["shared", "other"].map((name) => {
+          const module = join(dir, "repo", ".git", "modules", name);
+          git("init", "-q", "--bare", module);
+          return join(module, "config");
+        });
+        git("config", "--file", shared!, "includeIf.gitdir:/x.path", file);
+        const before = readFileSync(shared!, "utf8");
+        const otherBefore = readFileSync(other!, "utf8");
+        const restore = snapshotSessionFiles(hide);
+        expect(
+          git("config", "--file", shared!, "--get-all", helperKey),
+        ).toContain("git-credentials-session.config");
+        // It didn't have the header, so its credentials stay
+        expect(readFileSync(other!, "utf8")).toBe(otherBefore);
+        git("config", "--file", shared!, "core.worktree", "/moved");
+        restore();
+        expect(readFileSync(shared!, "utf8")).not.toContain("helper");
+        expect(readFileSync(shared!, "utf8")).toContain("/moved");
+        expect(readFileSync(shared!, "utf8")).toContain(
+          before.trim().slice(0, 20),
+        );
+      });
+
+      test("doesn't use the token of a submodule here", () => {
+        git("config", "--file", file, "--unset-all", KEY);
+        const module = join(dir, "repo", ".git", "modules", "lib");
+        git("init", "-q", "--bare", module);
+        git(
+          "config",
+          "--file",
+          join(module, "config"),
+          KEY,
+          header("lib-token"),
+        );
+        hide();
+        expect(fill("username=x-access-token\n")).toContain(
+          "password=the-token\n",
+        );
+        expect(git("config", "--file", join(module, "config"), KEY)).toContain(
+          "basic",
+        );
+      });
+
+      test("keeps the token out of the environment, in a file for the session", () => {
+        const restore = snapshotSessionFiles(hide);
+        expect(JSON.stringify(process.env)).not.toContain("checkout-token");
+        const tokenFile = join(
+          process.env.RUNNER_TEMP!,
+          "git-credentials-session.config",
+        );
+        expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
+        // As action.yml does after a killed run
+        rmSync(tokenFile);
+        expect(
+          fill("username=x-access-token\n", { GH_TOKEN: "later-token" }),
+        ).toContain("password=later-token\n");
+        restore();
+        expect(existsSync(tokenFile)).toBe(false);
+      });
+
+      test("does so when origin's URL has no token", () => {
+        git("config", "remote.origin.url", "https://example.com:8443/o/r.git");
+        hide();
+        expect(fill("")).toContain("password=checkout-token\n");
+      });
+
+      test("leaves the helper that the action set for the server", () => {
+        const key = "credential.https://example.com:8443.helper";
+        git("config", key, "!f() { echo username=x; echo password=own; }; f");
+        hideGitTokens("the-token", "https://example.com:8443", {
+          hasOwnHelper: true,
+        });
+        expect(() => git("config", "--get", KEY)).toThrow();
+        expect(git("config", "--local", "--get-all", key)).not.toContain(
+          "CLAUDE_ACTION",
+        );
+        expect(git("config", "--local", "--get-all", key)).not.toContain(
+          "git-credentials",
+        );
+      });
+
+      test("replaces a helper that an earlier step left", () => {
+        git("config", "credential.https://example.com:8443.helper", "!false");
+        hide();
+        expect(fill("")).toContain("password=checkout-token\n");
+      });
+
+      test("leaves a header in global config", () => {
+        git("config", "--global", KEY, header("global-token"));
+        hide();
+        expect(git("config", "--global", "--get", KEY)).toContain("basic");
+      });
+
+      test("leaves a header that isn't checkout's", () => {
+        git("config", "--file", file, "--add", KEY, "X-Custom: value");
+        hide();
+        expect(git("config", "--get", KEY)).toContain("X-Custom");
+      });
+
+      test("puts it back after the session", () => {
+        const before = readFileSync(file, "utf8");
+        const restore = snapshotSessionFiles(hide);
+        expect(readFileSync(file, "utf8")).not.toBe(before);
+        restore();
+        expect(readFileSync(file, "utf8")).toBe(before);
+        expect(git("config", "--get", KEY)).toContain("basic");
+        expect(warnings()).toEqual([]);
+      });
     });
 
     test("works in a bare repository", () => {
@@ -873,7 +1033,7 @@ describe("session guard", () => {
       git("init", "-q", "--bare", bare);
       git("-C", bare, "config", "remote.origin.url", TOKEN_URL);
       process.chdir(bare);
-      hideOriginToken("the-token");
+      hideGitTokens("the-token", "https://example.com:8443");
       expect(readFileSync(join(bare, "config"), "utf8")).not.toContain(
         "the-token",
       );
@@ -883,7 +1043,9 @@ describe("session guard", () => {
       const before = config();
       const globalConfig = join(dir, "home", ".gitconfig");
       const globalBefore = readFileSync(globalConfig, "utf8");
-      const restore = snapshotSessionFiles(() => hideOriginToken("the-token"));
+      const restore = snapshotSessionFiles(() =>
+        hideGitTokens("the-token", "https://example.com:8443"),
+      );
       expect(config()).not.toContain("the-token");
       restore();
       expect(config()).toBe(before);
@@ -898,14 +1060,14 @@ describe("session guard", () => {
     ])("leaves another URL alone (%s)", (url) => {
       git("remote", "set-url", "origin", url);
       const before = config();
-      hideOriginToken("the-token");
+      hideGitTokens("the-token", "https://example.com:8443");
       expect(config()).toBe(before);
     });
 
     test("does nothing without an origin", () => {
       git("remote", "remove", "origin");
       const before = config();
-      hideOriginToken("the-token");
+      hideGitTokens("the-token", "https://example.com:8443");
       expect(config()).toBe(before);
       expect(warnings()).toEqual([]);
     });
