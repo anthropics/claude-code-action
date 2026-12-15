@@ -78,7 +78,7 @@ jobs:
 
       - name: Run the action
         id: claude
-        uses: anthropics/claude-code-action@4aae700dc1c7e0f5d5c21e3bd45d081d53ae9ce6
+        uses: anthropics/claude-code-action@5b27949b83c90bc9bbe0aacd3d0c41499309e5c7
         with:
           github_token: ${{ github.token }}
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -140,12 +140,12 @@ jobs:
       - name: Get the action and make the comment's event
         env:
           TEXT: |
-            @claude Append one line to `release-check.md` in the repository root that reads exactly `<!-- mention -->`.
+            @claude Append one line to `release-check.md` in the repository root that reads exactly `mention`.
             Commit only that file with the message "Release check", and push it to the branch of this pull request. Do nothing else.
         run: |
           git clone -q "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/action"
           cd "$RUNNER_TEMP/action"
-          git checkout -q 4aae700dc1c7e0f5d5c21e3bd45d081d53ae9ce6
+          git checkout -q 5b27949b83c90bc9bbe0aacd3d0c41499309e5c7
           bun install --production
           yq '.runs.steps[] | select(.id == "run") | .run' action.yml > "$RUNNER_TEMP/run.sh"
           repo="repos/$GITHUB_REPOSITORY"
@@ -185,7 +185,7 @@ jobs:
         run: |
           git fetch -q origin "$BRANCH"
           test "$(git diff --name-only "$before" FETCH_HEAD)" = release-check.md
-          git diff "$before" FETCH_HEAD | grep -Fx '+<!-- mention -->'
+          git diff "$before" FETCH_HEAD | grep -Fx '+mention'
 
   # The action on Windows and macOS, with a stand-in for the model, against the last release for comparison
   platform:
@@ -249,7 +249,7 @@ jobs:
 
       - name: Run main
         if: matrix.version == 'main'
-        uses: anthropics/claude-code-action@4aae700dc1c7e0f5d5c21e3bd45d081d53ae9ce6
+        uses: anthropics/claude-code-action@5b27949b83c90bc9bbe0aacd3d0c41499309e5c7
         with:
           github_token: ${{ github.token }}
           anthropic_api_key: not-a-key
