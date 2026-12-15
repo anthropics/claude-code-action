@@ -287,6 +287,16 @@ runs:
       id: run
       shell: bash
       run: |
+        # Passes these on through a pipe, so that they are not in the environment of a
+        # process that runs for the whole session. Not on Windows, where Bun can't take a
+        # pipe from Bash.
+        private_env=(ACTIONS_ID_TOKEN_REQUEST_TOKEN ALL_INPUTS DEFAULT_WORKFLOW_TOKEN OVERRIDE_GITHUB_TOKEN SSH_SIGNING_KEY)
+        if [ "$RUNNER_OS" != "Windows" ]; then
+          exec 3< <(for name in "${private_env[@]}"; do printf '%s=%s\0' "$name" "${!name}"; done)
+          unset "${private_env[@]}"
+          export ACTION_PRIVATE_ENV_FD=3
+        fi
+
         # Keep these options wherever the action runs its own scripts, so that Bun
         # takes its settings from the action's directory. Bun before 1.4.3 logs
         # "directory mismatch" for --tsconfig-override (oven-sh/bun#25730).

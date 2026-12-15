@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import * as core from "@actions/core";
+import { dirname } from "path";
 import { preparePrompt } from "./prepare-prompt";
 import { runClaude } from "./run-claude";
 import { setupClaudeCodeSettings } from "./setup-claude-code-settings";
@@ -8,6 +9,8 @@ import { validateEnvironmentVariables } from "./validate-env";
 import { installPlugins } from "./install-plugins";
 import { onCancel } from "./cancel";
 import { findProgramsOnPathOnly } from "./program-lookup";
+import { readPrivateEnv } from "./private-env";
+import { denyReadRules } from "./rule-path";
 import { escapeConsoleOutput } from "./log";
 import { setExecutionFileOutputIfPresent } from "./execution-file";
 import { setupWorkloadIdentity } from "./workload-identity";
@@ -62,7 +65,14 @@ async function run() {
     const result = await runClaude(promptConfig.path, {
       claudeArgs: process.env.INPUT_CLAUDE_ARGS,
       allowedTools: process.env.INPUT_ALLOWED_TOOLS,
-      disallowedTools: process.env.INPUT_DISALLOWED_TOOLS,
+      disallowedTools: [
+        process.env.INPUT_DISALLOWED_TOOLS || [],
+        workloadIdentity
+          ? denyReadRules(dirname(workloadIdentity.tokenFile), "**")
+          : [],
+      ]
+        .flat()
+        .join(","),
       maxTurns: process.env.INPUT_MAX_TURNS,
       mcpConfig: process.env.INPUT_MCP_CONFIG,
       systemPrompt: process.env.INPUT_SYSTEM_PROMPT,
@@ -89,6 +99,8 @@ async function run() {
     setExecutionFileOutputIfPresent();
     core.setFailed(`Action failed with error: ${error}`);
     core.setOutput("conclusion", "failure");
+    // The finally block doesn't run on exit
+    workloadIdentity?.stop();
     process.exit(1);
   } finally {
     // Stop refreshing the workload identity token file (so the process can
@@ -99,5 +111,6 @@ async function run() {
 
 if (import.meta.main) {
   escapeConsoleOutput();
+  readPrivateEnv();
   run();
 }

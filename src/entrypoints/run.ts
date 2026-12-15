@@ -86,6 +86,8 @@ import { preparePrompt } from "../../base-action/src/prepare-prompt";
 import { onCancel } from "../../base-action/src/cancel";
 import { findProgramsOnPathOnly } from "../../base-action/src/program-lookup";
 import { escapeConsoleOutput } from "../../base-action/src/log";
+import { readPrivateEnv } from "../../base-action/src/private-env";
+import { signingKeyDenyRules } from "../github/operations/git-config";
 import { runClaude } from "../../base-action/src/run-claude";
 import type { ClaudeRunResult } from "../../base-action/src/run-claude-sdk";
 import { setExecutionFileOutputIfPresent } from "../../base-action/src/execution-file";
@@ -395,6 +397,12 @@ async function run() {
     if (isUntrustedCheckout) refuseGitProgramsInCheckout();
     prepareCompleted = true;
 
+    // Only for what is above. Claude and the plugins don't need these: the action has
+    // given git, gh and the MCP servers the tokens that they use.
+    delete process.env.DEFAULT_WORKFLOW_TOKEN;
+    delete process.env.OVERRIDE_GITHUB_TOKEN;
+    delete process.env.SSH_SIGNING_KEY;
+
     // Phase 2: Install Claude Code CLI
     const claudeExecutable = await installClaudeCode();
 
@@ -502,6 +510,7 @@ async function run() {
             ...configPathDenyRules,
           ]
         : []),
+      ...signingKeyDenyRules(),
     ];
 
     // A hook runs in the session's current directory, and only the repository root's tool
@@ -629,5 +638,6 @@ async function run() {
 
 if (import.meta.main) {
   escapeConsoleOutput();
+  readPrivateEnv();
   run();
 }

@@ -18,6 +18,7 @@ import {
 import { homedir } from "os";
 import { recordLfsConfig } from "./lfs-config";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "path";
+import { toRulePath } from "../../../base-action/src/rule-path";
 import { includedConfigFiles, listGitConfig } from "./git-programs";
 
 // The action itself writes to some after the session. A session may write to one that
@@ -154,17 +155,6 @@ function holdsWorkspace(directory: string): boolean {
     // It doesn't exist yet
   }
   return isSameOrInside(process.cwd(), resolved);
-}
-
-/** The form that Claude Code's permission rules take for an absolute path. */
-function toRulePath(directory: string): string {
-  const path =
-    sep === "\\"
-      ? directory
-          .replaceAll("\\", "/")
-          .replace(/^([a-z]):/i, (_, drive) => `/${drive.toLowerCase()}`)
-      : directory;
-  return `/${path.replace(/[\\*?[\]]/g, "\\$&")}`;
 }
 
 /** A directory's absolute path, and the one without links. */
