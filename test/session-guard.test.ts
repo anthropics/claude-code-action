@@ -929,7 +929,7 @@ describe("session guard", () => {
         const restore = snapshotSessionFiles(hide);
         expect(
           git("config", "--file", shared!, "--get-all", helperKey),
-        ).toContain("git-credentials-session-");
+        ).toContain("git-credentials-session.config");
         // It didn't have the header, so its credentials stay
         expect(readFileSync(other!, "utf8")).toBe(otherBefore);
         git("config", "--file", shared!, "core.worktree", "/moved");
@@ -966,9 +966,14 @@ describe("session guard", () => {
         expect(JSON.stringify(process.env)).not.toContain("checkout-token");
         const tokenFile = join(
           process.env.RUNNER_TEMP!,
-          `git-credentials-session-${process.pid}.config`,
+          "git-credentials-session.config",
         );
         expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
+        // As action.yml does after a killed run
+        rmSync(tokenFile);
+        expect(
+          fill("username=x-access-token\n", { GH_TOKEN: "later-token" }),
+        ).toContain("password=later-token\n");
         restore();
         expect(existsSync(tokenFile)).toBe(false);
       });

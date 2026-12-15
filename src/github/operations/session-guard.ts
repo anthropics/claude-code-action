@@ -619,7 +619,7 @@ function takeCheckoutHeader(
 /**
  * Keeps git using checkout's token without its header, in the repository and in the
  * submodules that shared the header. The token is in a file that tokenFileDenyRules
- * covers. It stays if the run is killed, so that later steps can still use git.
+ * covers. If the run is killed, a step in action.yml deletes it, and git gets GH_TOKEN.
  */
 function useCheckoutToken(
   { token, files }: { token: string; files: string[] },
@@ -635,12 +635,12 @@ function useCheckoutToken(
   let tokenFile: string | undefined;
   if (!hasOwnHelper) {
     const temp = process.env.RUNNER_TEMP || tmpdir();
-    tokenFile = join(temp, `git-credentials-session-${process.pid}.config`);
+    tokenFile = join(temp, "git-credentials-session.config");
     rmSync(tokenFile, { force: true });
     writeFileSync(tokenFile, token, { mode: 0o600, flag: "wx" });
     // Git runs it through sh, which would strip Windows backslashes.
     const path = tokenFile.replaceAll("\\", "/").replaceAll("'", "'\\''");
-    helper = `!f() { [ "$1" != get ] || [ ! -f '${path}' ] || printf "username=x-access-token\\npassword=%s\\n" "$(cat '${path}')"; }; f`;
+    helper = `!f() { [ "$1" = get ] || return 0; t="$(cat '${path}' 2>/dev/null)"; t="\${t:-$GH_TOKEN}"; [ -z "$t" ] || printf "username=x-access-token\\npassword=%s\\n" "$t"; }; f`;
   }
   const scopes = submodules.map((config) => ["--file", config]);
   if (!hasOwnHelper) scopes.push(["--local"]);
