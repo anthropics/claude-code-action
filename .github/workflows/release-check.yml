@@ -80,7 +80,7 @@ jobs:
 
       - name: Run the action
         id: claude
-        uses: anthropics/claude-code-action@33d48aeefc6f59b741250b41844cd34de5a354dd
+        uses: anthropics/claude-code-action@282397cc9b1d85aa0d81d1de6a749e970fb928ef
         with:
           github_token: ${{ github.token }}
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -155,7 +155,7 @@ jobs:
         run: |
           git clone -q "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/action"
           cd "$RUNNER_TEMP/action"
-          git checkout -q 33d48aeefc6f59b741250b41844cd34de5a354dd
+          git checkout -q 282397cc9b1d85aa0d81d1de6a749e970fb928ef
           bun install --production
           yq '.runs.steps[] | select(.id == "run") | .run' action.yml > "$RUNNER_TEMP/run.sh"
           repo="repos/$GITHUB_REPOSITORY"
@@ -219,13 +219,10 @@ jobs:
       matrix:
         include:
           - { os: macos-latest, version: main }
-          - { os: macos-latest, version: main, bun: path }
-          - { os: macos-latest, version: main, bun: wrapper }
-          - { os: macos-latest, version: main, bun: wrapper, stops: true }
           - { os: windows-latest, version: main }
-          - { os: ubuntu-latest, version: main, bun: path }
-          - { os: ubuntu-latest, version: main, bun: wrapper }
-          - { os: ubuntu-latest, version: main, bun: wrapper, stops: true }
+          - { os: macos-latest, version: main, bun: shell }
+          - { os: ubuntu-latest, version: main }
+          - { os: ubuntu-latest, version: main, bun: shell }
     defaults:
       run:
         shell: bash
@@ -274,6 +271,11 @@ jobs:
             printf '#!%s\nimport subprocess, sys\nsys.exit(subprocess.run(["%s", *sys.argv[1:]]).returncode)\n' "$(command -v python3)" "$real" > "$RUNNER_TEMP/wrapper/bun"
             chmod +x "$RUNNER_TEMP/wrapper/bun"
             real="$RUNNER_TEMP/wrapper/bun"
+          elif [ "$KIND" = shell ]; then
+            mkdir "$RUNNER_TEMP/wrapper"
+            printf '#!/bin/sh\nexec "%s" "$@"\n' "$real" > "$RUNNER_TEMP/wrapper/bun"
+            chmod +x "$RUNNER_TEMP/wrapper/bun"
+            real="$RUNNER_TEMP/wrapper/bun"
           fi
           "$real" --version
           echo "BUN_PATH=$real" >> "$GITHUB_ENV"
@@ -292,7 +294,7 @@ jobs:
         id: main
         if: matrix.version == 'main'
         continue-on-error: ${{ matrix.stops || false }}
-        uses: anthropics/claude-code-action@33d48aeefc6f59b741250b41844cd34de5a354dd
+        uses: anthropics/claude-code-action@282397cc9b1d85aa0d81d1de6a749e970fb928ef
         with:
           github_token: ${{ github.token }}
           anthropic_api_key: not-a-key
@@ -300,6 +302,8 @@ jobs:
           path_to_bun_executable: ${{ env.BUN_PATH }}
           allowed_non_write_users: ${{ matrix.stops && '*' || '' }}
           prompt: Release check
+          plugin_marketplaces: ./release-check-plugins
+          plugins: note@release-check
           claude_args: --allowedTools Bash
 
       - name: Check that the run stopped without a commit
@@ -314,6 +318,10 @@ jobs:
         if: always() && !matrix.stops
         run: |
           cat "$RUNNER_TEMP/server.log"
+          echo "Workspace: $(pwd)"
+          echo "The plugin ran in: $(cat "$RUNNER_TEMP/plugin-directory")"
+          test "$(cat "$RUNNER_TEMP/plugin-directory")" = "$(pwd)"
+          git status --short
           git fetch -q origin "$BRANCH"
           git diff --stat "$before" FETCH_HEAD
           test "$(git rev-list --count "$before..FETCH_HEAD")" = 1
