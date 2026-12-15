@@ -1557,6 +1557,29 @@ describe("extractUserRequestFromContext", () => {
     expect(fromComment("outsider", "maintainer")).toBeNull();
   });
 
+  test("takes the request from the text without its hidden parts", () => {
+    const fromComment = (requestText?: string) =>
+      extractUserRequestFromContext(
+        {
+          repository: "o/r",
+          triggerPhrase: "@claude",
+          claudeCommentId: "1",
+          eventData: {
+            eventName: "issue_comment",
+            commentBody: "<!-- @claude /hidden -->@claude /fix it",
+          },
+          githubContext: {
+            eventName: "issue_comment",
+            actor: "maintainer",
+            payload: { comment: { user: { login: "maintainer" } } },
+          },
+        } as any,
+        { contextData: {}, requestText } as any,
+      );
+    expect(fromComment("@claude /fix this")).toBe("/fix this");
+    expect(fromComment()).toBe("/fix it");
+  });
+
   test("ignores the body when its author is unknown", () => {
     expect(extract(null, "maintainer")).toBeNull();
   });
