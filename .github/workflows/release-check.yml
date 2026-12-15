@@ -80,7 +80,7 @@ jobs:
 
       - name: Run the action
         id: claude
-        uses: anthropics/claude-code-action@fdd6721507d6e494fa2d9b1a5e30e4a59f1b3183
+        uses: anthropics/claude-code-action@33d48aeefc6f59b741250b41844cd34de5a354dd
         with:
           github_token: ${{ github.token }}
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -155,7 +155,7 @@ jobs:
         run: |
           git clone -q "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/action"
           cd "$RUNNER_TEMP/action"
-          git checkout -q fdd6721507d6e494fa2d9b1a5e30e4a59f1b3183
+          git checkout -q 33d48aeefc6f59b741250b41844cd34de5a354dd
           bun install --production
           yq '.runs.steps[] | select(.id == "run") | .run' action.yml > "$RUNNER_TEMP/run.sh"
           repo="repos/$GITHUB_REPOSITORY"
@@ -206,7 +206,7 @@ jobs:
 
   # The action on Windows and macOS, with a stand-in for the model, against the last release for comparison
   platform:
-    name: ${{ matrix.os }} ${{ matrix.version }} ${{ matrix.bun }}
+    name: ${{ matrix.os }} ${{ matrix.version }} ${{ matrix.bun }} ${{ matrix.stops && 'stops' || '' }}
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz' && github.event.label.name == 'windows'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -221,9 +221,11 @@ jobs:
           - { os: macos-latest, version: main }
           - { os: macos-latest, version: main, bun: path }
           - { os: macos-latest, version: main, bun: wrapper }
+          - { os: macos-latest, version: main, bun: wrapper, stops: true }
           - { os: windows-latest, version: main }
           - { os: ubuntu-latest, version: main, bun: path }
           - { os: ubuntu-latest, version: main, bun: wrapper }
+          - { os: ubuntu-latest, version: main, bun: wrapper, stops: true }
     defaults:
       run:
         shell: bash
@@ -287,18 +289,29 @@ jobs:
           claude_args: --allowedTools Bash
 
       - name: Run main
+        id: main
         if: matrix.version == 'main'
-        uses: anthropics/claude-code-action@fdd6721507d6e494fa2d9b1a5e30e4a59f1b3183
+        continue-on-error: ${{ matrix.stops || false }}
+        uses: anthropics/claude-code-action@33d48aeefc6f59b741250b41844cd34de5a354dd
         with:
           github_token: ${{ github.token }}
           anthropic_api_key: not-a-key
           path_to_claude_code_executable: ${{ env.CLAUDE_EXE }}
           path_to_bun_executable: ${{ env.BUN_PATH }}
+          allowed_non_write_users: ${{ matrix.stops && '*' || '' }}
           prompt: Release check
           claude_args: --allowedTools Bash
 
+      - name: Check that the run stopped without a commit
+        if: always() && matrix.stops
+        run: |
+          test "${{ steps.main.outcome }}" = failure
+          cat "$RUNNER_TEMP/server.log"
+          git fetch -q origin "$BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$before"
+
       - name: Check the pushed commit, then push from a later step
-        if: always()
+        if: always() && !matrix.stops
         run: |
           cat "$RUNNER_TEMP/server.log"
           git fetch -q origin "$BRANCH"
