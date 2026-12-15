@@ -506,12 +506,17 @@ export async function fetchGitHubData({
       }
 
       try {
-        // Use git hash-object to compute the SHA for the current file content
-        const sha = execFileSync("git", ["hash-object", file.path], {
-          encoding: "utf-8",
-          // Its errors name the file, so they are only logged below.
-          stdio: ["ignore", "pipe", "pipe"],
-        }).trim();
+        // Use git hash-object to compute the SHA for the current file content, as it is
+        // on disk. The filters that git's config sets haven't been checked yet.
+        const sha = execFileSync(
+          "git",
+          ["hash-object", "--no-filters", "--", file.path],
+          {
+            encoding: "utf-8",
+            // Its errors name the file, so they are only logged below.
+            stdio: ["ignore", "pipe", "pipe"],
+          },
+        ).trim();
         return {
           ...file,
           sha,

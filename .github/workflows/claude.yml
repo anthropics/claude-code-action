@@ -65,6 +65,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           fetch-depth: 1
+          # Git gets the action's token instead, and a public repository needs none before that
+          persist-credentials: false
 
       - name: Run Claude Code
         id: claude
