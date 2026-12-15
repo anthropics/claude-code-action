@@ -12,6 +12,7 @@ import {
   stripInvisibleCharacters,
 } from "../utils/sanitizer";
 import { githubHtmlToText } from "../utils/html-to-text";
+import type { TypedText } from "../utils/typed-request";
 
 // Text for the prompt from what GitHub displays. Without GitHub's rendering,
 // the text is left out, because raw Markdown isn't what people see.
@@ -19,6 +20,7 @@ export function displayedText(
   body: string,
   html: string | undefined,
   imageUrlMap?: Map<string, string>,
+  options?: { withDrawn?: boolean },
 ): string {
   if (html === undefined) {
     if (!body.trim()) return "";
@@ -30,7 +32,7 @@ export function displayedText(
   // sanitizeContent isn't used here because its Markdown and HTML strippers
   // would cut text that GitHub displays.
   return redactGitHubTokens(
-    stripInvisibleCharacters(githubHtmlToText(html, imageUrlMap)),
+    stripInvisibleCharacters(githubHtmlToText(html, imageUrlMap, options)),
   );
 }
 
@@ -73,15 +75,38 @@ export function formatBody(
   return displayedText(body, bodyHTML, imageUrlMap);
 }
 
-// A body as its author typed it.
-export function formatTypedBody(
-  body: string,
+/** The text that can hold the request, which the person who triggered the run typed. */
+export function formatTypedText(
+  text: string,
+  typedText: TypedText | undefined,
   imageUrlMap: Map<string, string>,
 ): string {
-  for (const [originalUrl, localPath] of imageUrlMap) {
-    body = body.replaceAll(originalUrl, localPath);
+  if (typedText?.isShown || typedText?.html === undefined) {
+    for (const [originalUrl, localPath] of imageUrlMap) {
+      text = text.replaceAll(originalUrl, localPath);
+    }
+    // As typed it keeps its indentation.
+    return typedText?.isShown
+      ? redactGitHubTokens(text.replace(/\r\n?/g, "\n"))
+      : sanitizeContent(text);
   }
-  return sanitizeContent(body);
+  const displayed = displayedText(text, typedText.html, imageUrlMap, {
+    withDrawn: true,
+  });
+  return /<[a-z]/i.test(text)
+    ? `${displayed}\n\n(GitHub doesn't display HTML comments, or text that reads as an HTML tag outside code, such as type parameters. Any in this text were left out.)`
+    : displayed;
+}
+
+// A file's name for the prompt. Git allows nearly any character in a name, so
+// this escapes the ones that a person wouldn't see, and the ones that could end
+// the name's line or section in the prompt.
+function formatPath(path: string): string {
+  return Array.from(path, (char) =>
+    /[\p{Cc}\p{Zl}\p{Zp}<>]/u.test(char) || !stripInvisibleCharacters(char)
+      ? `\\u{${char.codePointAt(0)!.toString(16)}}`
+      : char,
+  ).join("");
 }
 
 export function formatComments(
@@ -126,7 +151,7 @@ export function formatReviewComments(
             imageUrlMap,
           );
 
-          let formatted = `  [Comment on ${comment.path}:${comment.line || "?"}]: ${body}`;
+          let formatted = `  [Comment on ${formatPath(comment.path)}:${comment.line || "?"}]: ${body}`;
 
           // The diff hunk is the code the comment was left on. Without it the
           // comment arrives without the context it was written against.
@@ -153,7 +178,7 @@ export function formatChangedFiles(changedFiles: GitHubFile[]): string {
   return changedFiles
     .map(
       (file) =>
-        `- ${file.path} (${file.changeType}) +${file.additions}/-${file.deletions}`,
+        `- ${formatPath(file.path)} (${file.changeType}) +${file.additions}/-${file.deletions}`,
     )
     .join("\n");
 }
@@ -164,7 +189,7 @@ export function formatChangedFilesWithSHA(
   return changedFiles
     .map(
       (file) =>
-        `- ${file.path} (${file.changeType}) +${file.additions}/-${file.deletions} SHA: ${file.sha}`,
+        `- ${formatPath(file.path)} (${file.changeType}) +${file.additions}/-${file.deletions} SHA: ${file.sha}`,
     )
     .join("\n");
 }

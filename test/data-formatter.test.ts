@@ -2,6 +2,7 @@ import { expect, test, describe } from "bun:test";
 import {
   formatContext,
   formatBody,
+  formatTypedText,
   formatComments,
   formatReviewComments,
   formatChangedFiles,
@@ -1112,6 +1113,87 @@ describe("formatReviewComments", () => {
   });
 });
 
+describe("formatTypedText", () => {
+  const read = (html: string | undefined, isShown = false) => ({
+    html,
+    isShown,
+    hasRequest: true,
+    request: undefined,
+    quotedMentions: [],
+  });
+
+  test("keeps text as typed if the page shows all of it", () => {
+    expect(
+      formatTypedText(
+        "@claude fix:\n    a\n      b",
+        read("", true),
+        new Map(),
+      ),
+    ).toBe("@claude fix:\n    a\n      b");
+  });
+
+  test("names the local copies of images in text kept as typed", () => {
+    const url = "https://github.com/user-attachments/assets/a";
+    expect(
+      formatTypedText(
+        `@claude fix ![image](${url})`,
+        read("", true),
+        new Map([[url, "/tmp/github-images/a.png"]]),
+      ),
+    ).toBe("@claude fix ![image](/tmp/github-images/a.png)");
+  });
+
+  test("otherwise writes what the page shows, and says that tags are missing", () => {
+    const text = "@claude fix <!-- note --> List<string>";
+    const result = formatTypedText(
+      text,
+      read("<p>@claude fix  List</p>"),
+      new Map(),
+    );
+    expect(result).toStartWith("@claude fix  List\n\n(GitHub doesn't display");
+    expect(result).not.toContain("note -->");
+  });
+
+  test("keeps the source of a diagram", () => {
+    expect(
+      formatTypedText(
+        "```mermaid\ngraph TD\n```",
+        read(
+          '<section data-type="mermaid"><pre lang="mermaid">graph TD</pre></section>',
+        ),
+        new Map(),
+      ),
+    ).toContain("graph TD");
+  });
+
+  test("points an image to its downloaded file, whatever its title was", () => {
+    const url =
+      "https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555";
+    expect(
+      formatTypedText(
+        `![a](${url} "Screenshot")`,
+        read(`<p><img src="${url}" alt="a" title="Screenshot"></p>`),
+        new Map([[`${url} "Screenshot"`, "/tmp/a.png"]]),
+      ),
+    ).toBe("![](/tmp/a.png)");
+  });
+
+  test("cleans the text if GitHub couldn't render it", () => {
+    expect(
+      formatTypedText("fix <!-- note -->this", read(undefined), new Map()),
+    ).toBe("fix this");
+    const url =
+      "https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555";
+    expect(
+      formatTypedText(
+        `see ![](${url})`,
+        read(undefined),
+        new Map([[url, "/tmp/a.png"]]),
+      ),
+    ).toBe("see ![](/tmp/a.png)");
+  });
+});
+
 describe("formatChangedFiles", () => {
   test("formats changed files correctly", () => {
     const files: GitHubFile[] = [
@@ -1142,6 +1224,26 @@ describe("formatChangedFiles", () => {
 });
 
 describe("formatChangedFilesWithSHA", () => {
+  test("keeps each file on its own line and escapes characters that don't show", () => {
+    const file = { additions: 1, deletions: 0, changeType: "ADDED", sha: "s" };
+    const paths = [
+      "docs/a\nb\r\nc.md",
+      "src/<name>.ts",
+      "src/a\u200B\u{E0041}b.ts",
+      "app/[id]/caf\u00E9 (1) & 'x'.tsx",
+    ];
+    expect(
+      formatChangedFilesWithSHA(paths.map((path) => ({ ...file, path }))),
+    ).toBe(
+      [
+        "- docs/a\\u{a}b\\u{d}\\u{a}c.md (ADDED) +1/-0 SHA: s",
+        "- src/\\u{3c}name\\u{3e}.ts (ADDED) +1/-0 SHA: s",
+        "- src/a\\u{200b}\\u{e0041}b.ts (ADDED) +1/-0 SHA: s",
+        "- app/[id]/caf\u00E9 (1) & 'x'.tsx (ADDED) +1/-0 SHA: s",
+      ].join("\n"),
+    );
+  });
+
   test("formats changed files with SHA correctly", () => {
     const files: GitHubFileWithSHA[] = [
       {

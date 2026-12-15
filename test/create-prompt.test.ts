@@ -1488,10 +1488,18 @@ describe("prepareContext validation errors", () => {
 });
 
 describe("extractUserRequestFromContext", () => {
+  const DEFAULT = "Please follow the instructions above.";
+  const typedText = {
+    html: "",
+    isShown: true,
+    hasRequest: true,
+    request: "/deploy now" as string | undefined,
+    quotedMentions: [] as string[],
+  };
   const extract = (
     bodyAuthor: string | null,
     actor: string,
-    typename = "User",
+    { typename = "User", prompt = "", typed = typedText } = {},
   ) =>
     extractUserRequestFromContext(
       {
@@ -1504,16 +1512,16 @@ describe("extractUserRequestFromContext", () => {
           issueNumber: "1",
           labelTrigger: "claude",
         },
-        githubContext: { actor },
+        githubContext: { actor, inputs: { prompt } },
       } as any,
       {
         contextData: {
           body: "A bug. @claude /deploy now",
-          bodyHTML: "<p>A bug. @claude /deploy now</p>",
           author: bodyAuthor
             ? { __typename: typename, login: bodyAuthor }
             : null,
         },
+        typedText: typed,
       } as any,
     );
 
@@ -1523,15 +1531,71 @@ describe("extractUserRequestFromContext", () => {
   });
 
   test("matches a bot's GraphQL login to its actor name", () => {
-    expect(extract("some-app", "some-app[bot]", "Bot")).toBe("/deploy now");
+    expect(extract("some-app", "some-app[bot]", { typename: "Bot" })).toBe(
+      "/deploy now",
+    );
   });
 
   test("does not treat a person as a bot with the same name", () => {
-    expect(extract("some-app", "some-app[bot]", "User")).toBeNull();
+    expect(extract("some-app", "some-app[bot]")).toBe(DEFAULT);
   });
 
-  test("ignores the body when someone else wrote it", () => {
-    expect(extract("outsider", "maintainer")).toBeNull();
+  test("ignores the body when someone else wrote it, or its author is unknown", () => {
+    expect(extract("outsider", "maintainer")).toBe(DEFAULT);
+    expect(extract(null, "maintainer")).toBe(DEFAULT);
+  });
+
+  test("has a fixed line if the typed request can't be used", () => {
+    const typed = { ...typedText, request: undefined };
+    expect(extract("maintainer", "maintainer", { typed })).toBe(DEFAULT);
+    expect(
+      extract("maintainer", "maintainer", { typed, prompt: "Review" }),
+    ).toBe(DEFAULT);
+  });
+
+  test("doesn't attach a file that a quote mentions", () => {
+    const first = (mention: string) => {
+      const typed = { ...typedText, quotedMentions: ["alice", mention] };
+      return extract("maintainer", "maintainer", { typed });
+    };
+    const outside = ["/etc/a", "~/a", "a/../../b", "../a", '"a b"', "a:b"];
+    for (const mention of [
+      "LICENSE",
+      "LICENSE,",
+      "src/a.ts",
+      "src#L1",
+      ...outside,
+    ]) {
+      expect(first(mention)).toBe(DEFAULT);
+    }
+    // Nothing in the checkout has the name of a person, a decorator or a package
+    for (const mention of [
+      "bob,",
+      "Override",
+      "types/node",
+      "src.route('/x')",
+      "srcs",
+    ]) {
+      expect(first(mention)).toBe("/deploy now");
+    }
+  });
+
+  test("has the workflow's own prompt, and nothing that other people wrote", () => {
+    const typed = { ...typedText, hasRequest: false, request: undefined };
+    const expected = `${DEFAULT}\n\nSee @docs/a.md`;
+    expect(
+      extract("maintainer", "maintainer", { typed, prompt: "See @docs/a.md" }),
+    ).toBe(expected);
+    expect(
+      extract("outsider", "maintainer", { prompt: "See @docs/a.md" }),
+    ).toBe(expected);
+  });
+
+  test("redacts a token", () => {
+    const typed = { ...typedText, request: `/x ghp_${"a".repeat(36)}` };
+    expect(extract("maintainer", "maintainer", { typed })).toBe(
+      "/x [REDACTED_GITHUB_TOKEN]",
+    );
   });
 
   test("uses a comment only when its author triggered the run", () => {
@@ -1551,13 +1615,9 @@ describe("extractUserRequestFromContext", () => {
             payload: { comment: { user: { login: commentAuthor } } },
           },
         } as any,
-        { contextData: {} } as any,
+        { contextData: {}, typedText } as any,
       );
     expect(fromComment("maintainer", "maintainer")).toBe("/deploy now");
-    expect(fromComment("outsider", "maintainer")).toBeNull();
-  });
-
-  test("ignores the body when its author is unknown", () => {
-    expect(extract(null, "maintainer")).toBeNull();
+    expect(fromComment("outsider", "maintainer")).toBe(DEFAULT);
   });
 });
