@@ -52,25 +52,48 @@ export function recordLfsConfig(): string {
  * URL on to git, which can make it ask for another server's credentials.
  */
 export function installedLfs(): "none" | "old" | "current" {
-  const script = `${CHECK_LFS}; check_lfs; [ -z "$any" ] || exit $old`;
+  const script = `${checkLfs()}; check_lfs; [ -z "$any" ] || exit $old`;
   const { status } = spawnSync("sh", ["-c", `${script}; exit 2`], {
     stdio: "ignore",
   });
   return status === 1 ? "old" : status === 0 ? "current" : "none";
 }
 
-// Git can find another one than PATH, and its config can name a third, so this checks them
-// all. One whose version can't be told counts as old.
-const CHECK_LFS = [
-  'check_lfs() { any=; old=0; p="$(git config filter.lfs.process)";',
-  'p="${p%%filter-process*}"; [ -n "$p" ] || {',
-  'p="$(git config filter.lfs.smudge)"; p="${p%%smudge *}"; };',
-  '[ -z "$p" ] || { p="$(eval "$p version" 2>/dev/null)"; p="${p:-unknown}"; };',
-  'for v in "$(git lfs version 2>/dev/null)" "$(git-lfs version 2>/dev/null)" "$p"; do',
-  '[ -z "$v" ] || any=1; case "$v" in',
-  "git-lfs/[0-2].*|git-lfs/3.[0-5].*|git-lfs/3.6.0*) old=1 ;;",
-  "''|git-lfs/[0-9]*) ;; *) old=1 ;; esac; done; }",
-].join(" ");
+const quoteForShell = (text: string): string =>
+  `'${text.replaceAll("\\", "/").replaceAll("'", "'\\''")}'`;
+
+/**
+ * Defines check_lfs in sh. Git can find another Git LFS than PATH, and its config can name
+ * a third, so this checks them all. One whose version can't be told counts as old. So does
+ * one that PATH has in the workspace, by a relative name or as a link into the workspace: a
+ * pull request can supply that file, so this doesn't run it.
+ */
+function checkLfs(): string {
+  const { GITHUB_WORKSPACE } = process.env;
+  const workspaces = [process.cwd(), GITHUB_WORKSPACE || process.cwd()].map(
+    quoteForShell,
+  );
+  return [
+    'real() { (cd "$1" 2>/dev/null && pwd -P) || printf "%s\\n" "$1"; };',
+    'in_workspace() { case "$1/" in "$a"/*|"$b"/*) ;; *) return 1 ;; esac; };',
+    "check_lfs() { any=; old=0; safe=;",
+    `a="$(real ${workspaces[0]})"; b="$(real ${workspaces[1]})";`,
+    'dirs="$PATH"; case "$dirs" in *:) dirs="$dirs." ;; esac; set -f; IFS=:;',
+    'for d in $dirs; do case "$d" in /*) ;; *) d="$a/$d" ;; esac; r="$(real "$d")";',
+    'f="$r/git-lfs"; l="$r"; [ ! -L "$f" ] || l="$(readlink -f "$f" 2>/dev/null || echo "$a")";',
+    'if in_workspace "$r" || in_workspace "$l";',
+    'then [ ! -f "$f" ] || [ ! -x "$f" ] || { any=1; old=1; };',
+    'else safe="$safe${safe:+:}$r"; fi; done; unset IFS; set +f; safe="${safe:-/nonexistent}";',
+    'p="$(git config filter.lfs.process)"; p="${p%%filter-process*}"; [ -n "$p" ] || {',
+    'p="$(git config filter.lfs.smudge)"; p="${p%%smudge *}"; };',
+    '[ -z "$p" ] || { p="$(PATH="$safe"; eval "$p version" 2>/dev/null)"; p="${p:-unknown}"; };',
+    'for v in "$(PATH="$safe"; git lfs version 2>/dev/null)"',
+    '"$(PATH="$safe"; git-lfs version 2>/dev/null)" "$p"; do',
+    '[ -z "$v" ] || any=1; case "$v" in',
+    "git-lfs/[0-2].*|git-lfs/3.[0-5].*|git-lfs/3.6.0*) old=1 ;;",
+    "''|git-lfs/[0-9]*) ;; *) old=1 ;; esac; done; }",
+  ].join(" ");
+}
 
 /**
  * The start of a credential helper for `server`, in sh, that ends it without an answer if
@@ -85,13 +108,13 @@ export function guardForOldLfs(server: string): string {
   const escaped = host.replace(/[^a-z0-9:-]/g, "[$&]");
   return [
     "is_for_lfs() { for k in lfs.url lfs.pushurl; do git config $k | tr A-Z a-z |",
-    // A repository there, because another page could lead to another server
-    `grep -Eq '^${protocol}//([a-z0-9._-]*@)?${escaped}/[^/?#]+/[^/?#]+(/info/lfs)?/?$' ||`,
+    // Only a repository's, because another page there could lead to another server
+    `grep -Eq '^${protocol}//([a-z0-9._-]*@)?${escaped}/[^/?#]+/[^/?#]+/info/lfs/?$' ||`,
     "return 1; done; };",
     "is_git() { { tr '\\0' '\\n' </proc/$PPID/cmdline ||",
     "ps -ww -o args= -p $PPID | tr ' ' '\\n'; } 2>/dev/null |",
     "grep -Eq '^(.*/)?(git-)?remote-https?$'; };",
-    `${CHECK_LFS};`,
+    `${checkLfs()};`,
     'if [ "$1" = get ] && ! is_for_lfs && ! is_git; then check_lfs;',
     "[ $old = 0 ] || exit 0; fi; ",
   ].join(" ");

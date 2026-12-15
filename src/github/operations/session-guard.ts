@@ -245,8 +245,15 @@ export function actionDenyRules(): string[] {
     .map(toRulePath)
     .flatMap((path) =>
       isInWorkspace
-        ? SESSION_STATE_FILES.map((name) => `Edit(${path}/scripts/${name})`)
-        : [`Edit(${path}/**)`, `Read(${path}/scripts/${LFS_SETTINGS_FILE}-*)`],
+        ? [...SESSION_STATE_FILES, `${LFS_SETTINGS_FILE}-*`].map(
+            (name) => `Edit(${path}/scripts/${name})`,
+          )
+        : [`Edit(${path}/**)`],
+    )
+    .concat(
+      namesOf(GITHUB_ACTION_PATH).map(
+        (path) => `Read(${toRulePath(path)}/scripts/${LFS_SETTINGS_FILE}-*)`,
+      ),
     );
 }
 
@@ -511,7 +518,7 @@ export function pinOldLfsConfig(): void {
     usesLfs || gitOutput("ls-files", "--error-unmatch", ":/.gitmodules");
   if (installed === "old" && isAffected) {
     core.warning(
-      "Git LFS is older than 3.6.1, which has a security fix. During the session it can't sign in for submodules or other repositories, and on Windows git can't either. See docs/security.md in anthropics/claude-code-action, or update Git LFS.",
+      "Git LFS is older than 3.6.1, which has a security fix, or PATH has it in the workspace, where this can't check its version. During the session it can't sign in for submodules or other repositories, and on Windows git can't either. See docs/security.md in anthropics/claude-code-action, or install a newer Git LFS outside the workspace.",
     );
   }
   if (lfsSettings.length > 0) return;
@@ -660,46 +667,37 @@ function setInRepositoryConfig(settings: [string, string][]): void {
   }
 }
 
+const PASSWORD = /(:\/\/[^/?#:]*):[^/?#]*@/g;
+
 /**
  * Sets what pinLfsConfig chose for the session, in a file that the repository's config
- * includes. The file is in the action's directory, where a sandboxed command can't change
- * it, unless the workspace has that. A run that is killed leaves the config as it is, but a
- * step in action.yml deletes the file, so later jobs don't use it.
+ * includes. The file is in the action's directory, also where the workspace has that: in
+ * the sandbox for allowed_non_write_users, commands can't change it there, but can change
+ * RUNNER_TEMP. A run that is killed leaves the config as it is, but a step in action.yml
+ * deletes the file, so later jobs don't use it.
  */
 function setLfsConfigForSession(): () => void {
   if (lfsSettings.length === 0) return () => {};
-  // actionDenyRules or tokenFileDenyRules covers them, since a URL that the workflow set
-  // can hold a password.
-  const paths = [
-    join(
-      process.env.RUNNER_TEMP || tmpdir(),
-      `${SESSION_TOKEN_FILE}-${randomUUID()}.config`,
-    ),
-  ];
-  const inAction = sessionFile(`${LFS_SETTINGS_FILE}-${randomUUID()}`);
-  if (inAction && !isActionInWorkspace()) paths.unshift(resolve(inAction));
-  const write = (path: string) => {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, toConfigText(lfsSettings), { mode: 0o600, flag: "wx" });
-    return path;
-  };
-  let written: string | undefined;
+  const text = toConfigText(lfsSettings);
+  const config = resolveGitPath("config")!;
+  // actionDenyRules covers it, since a URL that the workflow set can hold a password.
+  const file = sessionFile(`${LFS_SETTINGS_FILE}-${randomUUID()}`);
+  const path = file && resolve(file);
   try {
     try {
-      written = write(paths[0]!);
-    } catch (error) {
-      if (paths.length === 1) throw error;
-      written = write(paths[1]!);
+      if (!path) throw new Error("The action has no directory");
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text, { mode: 0o600, flag: "wx" });
+      appendFileSync(config, `\n${toConfigText([["include.path", path]])}`);
+    } catch {
+      // Claude can read this file. snapshotSessionFiles restores it.
+      appendFileSync(config, `\n${text.replace(PASSWORD, "$1@")}`);
     }
-    appendFileSync(
-      resolveGitPath("config")!,
-      `\n${toConfigText([["include.path", written]])}`,
-    );
   } catch (error) {
     core.warning(`Could not set Git LFS's config (${codeOf(error)})`);
   }
   return () => {
-    if (written) rmSync(written, { force: true, recursive: true });
+    if (path) rmSync(path, { force: true, recursive: true });
   };
 }
 

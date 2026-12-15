@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
-import { join, resolve } from "path";
+import { basename, dirname, join, resolve } from "path";
 import {
   actionDenyRules,
   clearSessionState,
@@ -34,6 +34,7 @@ import {
   tokenFileDenyRules,
   unpinLfsConfig,
 } from "../src/github/operations/session-guard";
+import { installedLfs } from "../src/github/operations/lfs-config";
 
 const KEYS = [
   "PATH",
@@ -45,6 +46,7 @@ const KEYS = [
   "GITHUB_OUTPUT",
   "GITHUB_PATH",
   "GITHUB_STEP_SUMMARY",
+  "GITHUB_WORKSPACE",
   "HOME",
   "XDG_CONFIG_HOME",
   "MIX_ARCHIVES",
@@ -680,30 +682,19 @@ describe("session guard", () => {
       });
 
       test("doesn't outlast the files that action.yml deletes", () => {
-        process.env.RUNNER_TEMP = join(dir, "temp");
-        mkdirSync(process.env.RUNNER_TEMP);
+        process.env.GITHUB_ACTION_PATH = join(dir, "action");
         const base = commitLfsConfig("[lfs]\n\turl = https://base.example/l\n");
         disableGitPrograms({ hooks: true });
         pinLfsConfig(base);
         prepareGitForSession({ hooks: true });
-        const names = readdirSync(process.env.RUNNER_TEMP);
-        expect(names).toHaveLength(1);
-        expect(names[0]).toMatch(/^git-credentials-session-.+\.config$/);
-        rmSync(join(process.env.RUNNER_TEMP, names[0]!));
+        const file = git("config", "include.path").trim();
+        expect(basename(file)).toMatch(/^\.lfs-settings-.+$/);
+        rmSync(file);
         expect(() => effective("lfs.url")).toThrow();
       });
 
-      test("deletes its file after the session", () => {
-        process.env.RUNNER_TEMP = join(dir, "temp");
-        mkdirSync(process.env.RUNNER_TEMP);
-        const base = commitLfsConfig("[lfs]\n\turl = https://base.example/l\n");
-        pinLfsConfig(base);
-        snapshotSessionFiles(() => prepareGitForSession({ hooks: true }))();
-        expect(readdirSync(process.env.RUNNER_TEMP)).toEqual([]);
-      });
-
       test("keeps a password from the workflow's server in a file Claude can't read", () => {
-        process.env.RUNNER_TEMP = dir;
+        process.env.GITHUB_ACTION_PATH = join(dir, "action");
         git("config", "--global", "lfs.url", "https://u:secret@lfs.example/l");
         const base = commitLfsConfig("[lfs]\n\turl = https://base.example/l\n");
         disableGitPrograms({ hooks: true });
@@ -749,41 +740,84 @@ describe("session guard", () => {
         },
       );
 
-      test("puts its file in RUNNER_TEMP if the action's directory can't have it", () => {
-        process.env.GITHUB_ACTION_PATH = join(dir, "action");
-        process.env.RUNNER_TEMP = join(dir, "temp");
-        writeFileSync(join(dir, "action"), "");
-        mkdirSync(process.env.RUNNER_TEMP);
-        pinLfsConfig(
-          commitLfsConfig("[lfs]\n\turl = https://base.example/l\n"),
-        );
-        const restore = snapshotSessionFiles(() =>
-          prepareGitForSession({ hooks: true }),
-        );
-        expect(git("config", "lfs.url")).toBe("https://base.example/l\n");
-        restore();
-        expect(readdirSync(process.env.RUNNER_TEMP)).toEqual([]);
-      });
+      test.each(["action", "repo/action"])(
+        "puts its file beside the action's own (%s)",
+        (action) => {
+          process.env.GITHUB_ACTION_PATH = join(dir, action);
+          process.env.RUNNER_TEMP = join(dir, "temp");
+          mkdirSync(process.env.RUNNER_TEMP);
+          pinLfsConfig(
+            commitLfsConfig("[lfs]\n\turl = https://base.example/l\n"),
+          );
+          const restore = snapshotSessionFiles(() =>
+            prepareGitForSession({ hooks: true }),
+          );
+          // Commands in a sandbox can write to this directory.
+          expect(readdirSync(process.env.RUNNER_TEMP)).toEqual([]);
+          const file = git("config", "include.path").trim();
+          expect(dirname(file)).toBe(join(dir, action, "scripts"));
+          expect(statSync(file).mode & 0o777).toBe(0o600);
+          expect(git("config", "lfs.url")).toBe("https://base.example/l\n");
+          restore();
+          expect(existsSync(file)).toBe(false);
+        },
+      );
 
-      test("puts its file beside the action's own, if that is elsewhere", () => {
+      test("uses the repository's config if the action's directory can't have the file", () => {
         process.env.GITHUB_ACTION_PATH = join(dir, "action");
-        process.env.RUNNER_TEMP = join(dir, "temp");
-        mkdirSync(process.env.RUNNER_TEMP);
-        const base = commitLfsConfig("[lfs]\n\turl = https://base.example/l\n");
+        writeFileSync(join(dir, "action"), "");
+        const base = commitLfsConfig(
+          "[lfs]\n\turl = https://u:secret@base.example/l\n",
+        );
         pinLfsConfig(base);
         const restore = snapshotSessionFiles(() =>
           prepareGitForSession({ hooks: true }),
         );
-        const files = () =>
-          readdirSync(join(dir, "action", "scripts")).filter((name) =>
-            name.startsWith(".lfs-settings-"),
-          );
-        expect(readdirSync(process.env.RUNNER_TEMP)).toEqual([]);
-        expect(files()).toHaveLength(1);
-        const path = join(dir, "action", "scripts", files()[0]!);
-        expect(statSync(path).mode & 0o777).toBe(0o600);
+        const local = () =>
+          git("config", "--local", "--default", "", "lfs.url").trim();
+        // Without the password, because Claude can read this file
+        expect(local()).toBe("https://u@base.example/l");
         restore();
-        expect(files()).toEqual([]);
+        expect(local()).toBe("");
+      });
+
+      test.each([
+        ["in the workspace", () => join(process.cwd(), "tools")],
+        ["elsewhere in the job's workspace", () => join(dir, "job", "tools")],
+        ["by a relative name", () => "tools"],
+        ["through a link", () => join(dir, "link")],
+        ["by an empty name", () => ""],
+        ["as a link into the workspace", () => join(dir, "linked")],
+      ])("doesn't run a Git LFS that PATH has %s", (_, entry) => {
+        process.env.GITHUB_WORKSPACE = join(dir, "job");
+        const ran = join(dir, "ran");
+        const script = `#!/bin/sh\ntouch '${ran}'\necho git-lfs/3.8.1\n`;
+        mkdirSync(join(dir, "job", "tools"), { recursive: true });
+        mkdirSync("tools");
+        symlinkSync(join(process.cwd(), "tools"), join(dir, "link"));
+        mkdirSync(join(dir, "linked"));
+        symlinkSync(resolve("tools/git-lfs"), join(dir, "linked", "git-lfs"));
+        for (const place of [".", "tools", join(dir, "job", "tools")]) {
+          writeFileSync(join(place, "git-lfs"), script, { mode: 0o755 });
+        }
+        // Without one before it
+        const tools = join(dir, "bin");
+        mkdirSync(tools);
+        for (const name of ["sh", "git", "grep", "tr", "ps", "readlink"]) {
+          symlinkSync(Bun.which(name)!, join(tools, name));
+        }
+        for (const path of [`${tools}:${entry()}`, `${entry()}:${tools}`]) {
+          process.env.PATH = path;
+          expect(installedLfs()).toBe("old");
+        }
+        expect(existsSync(ran)).toBe(false);
+      });
+
+      test("runs the one outside if PATH has none in the workspace", () => {
+        installLfs("3.8.1");
+        mkdirSync("tools/git-lfs", { recursive: true });
+        process.env.PATH = `${resolve("tools")}:${process.env.PATH}`;
+        expect(installedLfs()).toBe("current");
       });
 
       test("leaves out other values with a line break", () => {
@@ -1001,6 +1035,8 @@ describe("session guard", () => {
           `Edit(/${scripts}/.git-repo)`,
           `Edit(/${scripts}/.restored-paths)`,
           `Edit(/${scripts}/.lfs-config)`,
+          `Edit(/${scripts}/.lfs-settings-*)`,
+          `Read(/${scripts}/.lfs-settings-*)`,
         ]);
       }
     });
@@ -1183,7 +1219,8 @@ describe("session guard", () => {
           "https://example.com:8443@other.example/l",
           "https://other.example/a@example.com:8443/l",
           "https://other.example?@example.com:8443/l",
-          "https://example.com:8443/o/r.git?x",
+          "https://example.com:8443/o/r.git",
+          "https://example.com:8443/o/r/info/lfs?x",
           "https://example.com:8443/o/r/a/b",
           "https://exampleXcom:8443/o/r.git",
         ]) {
