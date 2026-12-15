@@ -790,6 +790,8 @@ describe("session guard", () => {
         ["through a link", () => join(dir, "link")],
         ["by an empty name", () => ""],
         ["as a link into the workspace", () => join(dir, "linked")],
+        ["as a link in a directory that is one", () => join(dir, "both")],
+        ["through a link and ..", () => `${resolve("up")}/../../bin2`],
       ])("doesn't run a Git LFS that PATH has %s", (_, entry) => {
         process.env.GITHUB_WORKSPACE = join(dir, "job");
         const ran = join(dir, "ran");
@@ -800,6 +802,14 @@ describe("session guard", () => {
           writeFileSync(join(place, "git-lfs"), script, { mode: 0o755 });
         }
         symlinkSync(resolve("tools"), join(dir, "link"));
+        mkdirSync("links");
+        symlinkSync("/bin/sh", join("links", "git-lfs"));
+        writeFileSync(join("links", "version"), script);
+        symlinkSync(resolve("links"), join(dir, "both"));
+        mkdirSync("a/b", { recursive: true });
+        symlinkSync("a/b", "up");
+        mkdirSync("bin2");
+        writeFileSync(join("bin2", "git-lfs"), script, { mode: 0o755 });
         mkdirSync(join(dir, "linked"));
         symlinkSync(resolve("tools/git-lfs"), join(dir, "linked", "git-lfs"));
         // Without one before it
@@ -838,6 +848,20 @@ describe("session guard", () => {
           expect(installedLfs()).toBe(expected);
           git("config", "--unset", key);
         }
+      });
+
+      test("gives Git LFS no PATH that a pull request can supply", () => {
+        installLfs("3.8.1");
+        const bin = join(dir, "bin");
+        const log = join(dir, "path");
+        const script = `#!/bin/sh\necho "$PATH" > '${log}'\necho git-lfs/3.8.1\n`;
+        writeFileSync(join(bin, "git-lfs"), script, { mode: 0o755 });
+        mkdirSync(join(dir, "own-git"));
+        writeFileSync("git", "");
+        symlinkSync(resolve("git"), join(dir, "own-git", "git"));
+        process.env.PATH = `:tools:${process.cwd()}:${bin}/../x:${join(dir, "own-git")}:${bin}:/missing`;
+        expect(installedLfs()).toBe("current");
+        expect(readFileSync(log, "utf8")).toBe(`${bin}:/missing\n`);
       });
 
       test("finds an old Git LFS behind a current one", () => {

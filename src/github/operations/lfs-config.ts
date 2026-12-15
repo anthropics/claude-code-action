@@ -82,11 +82,29 @@ function isInWorkspace(path: string): boolean {
   );
 }
 
+/**
+ * Whether a pull request can't supply what is at a path. One with ".." is refused, because a
+ * link in the workspace can decide where that leads.
+ */
+const isOutside = (path: string): boolean =>
+  isAbsolute(path) &&
+  !path.split(/[\\/]/).includes("..") &&
+  ![path, dirname(path)].some(isInWorkspace);
+
 function isCurrentLfs(path: string): boolean {
+  // Git LFS runs git. On Windows, the variable can have another case.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !/^path$/i.test(name)),
+  );
+  env.PATH = (process.env.PATH ?? "")
+    .split(delimiter)
+    .filter((name) => isAbsolute(name) && isOutside(`${name}${sep}git`))
+    .join(delimiter);
   try {
     const version = execFileSync(path, ["version"], {
       // A version manager could take which program to run from the working directory.
       cwd: dirname(path),
+      env,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
@@ -104,7 +122,7 @@ function isCurrentLfs(path: string): boolean {
  * Which Git LFS is installed. "old" is before 3.6.1. Those pass line breaks in a server's
  * URL on to git, which can make it ask for another server's credentials. Counted as old are
  * also one whose version can't be told and, because a pull request can supply the file and
- * this would run it, one in the workspace or with a relative name. If there are several, all
+ * this would run it, one in the workspace or with a relative name or "..". If there are several, all
  * have to be current, also the one that git's config names.
  */
 export function installedLfs(): "none" | "old" | "current" {
@@ -146,9 +164,7 @@ export function installedLfs(): "none" | "old" | "current" {
 
   const programs = [...found];
   if (programs.length === 0) return "none";
-  const isSafe = (program: string) =>
-    isAbsolute(program) && !isInWorkspace(program);
-  return programs.every(isSafe) && programs.every(isCurrentLfs)
+  return programs.every(isOutside) && programs.every(isCurrentLfs)
     ? "current"
     : "old";
 }
