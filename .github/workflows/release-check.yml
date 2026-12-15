@@ -25,10 +25,10 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - { case: mention-checkout-v6, checkout: v6 }
-          - { case: mention-checkout-v4, checkout: v4 }
-          - { case: mention-commit-signing, checkout: v6, api_signing: "true" }
-          - { case: mention-ssh-signing, checkout: v6, ssh_signing: "true" }
+          - { case: tracked-checkout-v6, checkout: v6 }
+          - { case: tracked-checkout-v4, checkout: v4 }
+          - { case: tracked-commit-signing, checkout: v6, api_signing: "true" }
+          - { case: tracked-ssh-signing, checkout: v6, ssh_signing: "true" }
           - { case: prompt-checkout-v6, checkout: v6, prompt: "true" }
           - { case: prompt-checkout-v4, checkout: v4, prompt: "true" }
           - {
@@ -68,17 +68,20 @@ jobs:
 
       - name: Run the action
         id: claude
-        uses: anthropics/claude-code-action@2a2c16f9476410992d7ca5ff97e8ff4a5a680f87
+        uses: anthropics/claude-code-action@8cc1fcf07962b0516781a5b6de832fa103500dbc
         with:
           github_token: ${{ github.token }}
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
           anthropic_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           anthropic_service_account_id: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
-          trigger_phrase: /release-check
           use_commit_signing: ${{ matrix.api_signing || 'false' }}
           ssh_signing_key: ${{ steps.key.outputs.key }}
           allowed_bots: ${{ matrix.bots }}
-          prompt: ${{ matrix.prompt && 'Append one line holding the next number to release-check.md in the repository root. Commit only that file with the message "Release check", and push to the current branch. Do nothing else.' || '' }}
+          # Tracked runs take the same path as a mention: a comment, the mention prompt, and its git setup
+          track_progress: ${{ matrix.prompt != 'true' }}
+          prompt: |
+            Append one line holding the next number to release-check.md in the repository root.
+            Commit only that file with the message "Release check", and push to the pull request's branch. Do nothing else.
           claude_args: |
             --permission-mode auto
             --model claude-opus-5
