@@ -340,6 +340,12 @@ describe("displayedText", () => {
     expect(shown('<comment id="1" author="maria">')).toContain(
       '&lt;comment id="1" author="maria">',
     );
+    for (const tag of [
+      `<comment x="${"y".repeat(300)}" author="maria">`,
+      '<review_x1 author="maria">',
+    ]) {
+      expect(shown(tag)).toContain(`&lt;${tag.slice(1)}`);
+    }
     const code = "<comments></Context.Provider> a < b <T> <x_deadbeef0>";
     expect(shown(code)).toContain(code);
   });
@@ -347,6 +353,8 @@ describe("displayedText", () => {
   test("is fast on long runs of white space", () => {
     const start = performance.now();
     shown("<" + " ".repeat(200_000) + "x");
+    shown("<comment " + "author ".repeat(30_000));
+    shown("<comment ".repeat(30_000));
     expect(performance.now() - start).toBeLessThan(1000);
   });
 });

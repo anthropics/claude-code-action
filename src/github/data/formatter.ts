@@ -25,11 +25,11 @@ import {
 // name a comment's author, or that end in what looks like a run's ID (see formatSection).
 // White space and characters that look like it can be in the tag.
 const PROMPT_TAG =
-  /<(?=[\s\uFE0F\u2800]*(?:\/[\s\uFE0F\u2800]*)?(?:trigger_comment|pr_or_issue_body|pr_body|issue_body|formatted_context|review_comment|changed_files|diff_hunk|(?:comment|review)\s[^<>]{0,200}author\s*=|custom_instructions|\w{1,40}_[0-9a-f]{8}(?![\w-])))/gi;
+  /<(?=[\s\uFE0F\u2800]*(?:\/[\s\uFE0F\u2800]*)?(?:trigger_comment|pr_or_issue_body|pr_body|issue_body|formatted_context|review_comment|changed_files|diff_hunk|(?:comment|review)[\w-]*\s[^<>]*author\s*=|custom_instructions|\w{1,40}_[0-9a-f]{8}(?![\w-])))/gi;
 
 // Claude can take a section that someone typed for a real one, also if its tag lacks the ID
 // or has another.
-function escapePromptTags(text: string): string {
+export function escapePromptTags(text: string): string {
   return text.replace(PROMPT_TAG, "&lt;");
 }
 
@@ -68,7 +68,7 @@ export function formatContext(
   if (isPR) {
     const prData = contextData as GitHubPullRequest;
     const sanitizedTitle = sanitizeContent(prData.title);
-    return `PR Title: ${sanitizedTitle}
+    return escapePromptTags(`PR Title: ${sanitizedTitle}
 PR Author: ${prData.author?.login ?? "ghost"}
 PR Branch: ${prData.headRefName} -> ${prData.baseRefName}
 PR State: ${prData.state}
@@ -76,14 +76,14 @@ PR Labels: ${formatLabels(prData.labels.nodes)}
 PR Additions: ${prData.additions}
 PR Deletions: ${prData.deletions}
 Total Commits: ${prData.commits.totalCount}
-Changed Files: ${prData.files ? `${prData.files.nodes.length} files` : "unknown (file list unavailable)"}`;
+Changed Files: ${prData.files ? `${prData.files.nodes.length} files` : "unknown (file list unavailable)"}`);
   } else {
     const issueData = contextData as GitHubIssue;
     const sanitizedTitle = sanitizeContent(issueData.title);
-    return `Issue Title: ${sanitizedTitle}
+    return escapePromptTags(`Issue Title: ${sanitizedTitle}
 Issue Author: ${issueData.author?.login ?? "ghost"}
 Issue State: ${issueData.state}
-Issue Labels: ${formatLabels(issueData.labels.nodes)}`;
+Issue Labels: ${formatLabels(issueData.labels.nodes)}`);
   }
 }
 
