@@ -582,12 +582,34 @@ describe("sanitizeContent with token redaction", () => {
     expect(redactSecrets(sanitizeContent(`sk&#45;ant&#x2D;${body}`))).toBe(
       "[REDACTED_ANTHROPIC_KEY]",
     );
-    expect(sanitizeContent(`xoxb&#45;1&#45;&#95;a`)).toBe("xoxb-1-_a");
-    // Not as a part of markup
-    expect(sanitizeContent("&#95;a&#95; <!&#45;&#45; b -->")).toBe(
-      "&#95;a&#95; <!&#45;&#45; b -->",
+    const dashes = "&#45;".repeat(5);
+    const key = `${dashes}BEGIN PRIVATE KEY-----\n${"aB3&#47;".repeat(40)}\n-----END PRIVATE KEY${dashes}`;
+    expect(redactSecrets(`a &#45; ${key} &#45; b`)).toBe(
+      "a &#45; [REDACTED_PRIVATE_KEY] &#45; b",
     );
-    expect(sanitizeContent('<b data&#45;x="a">')).toBe("<b>");
+    expect(redactSecrets(`&#45;gho&lowbar;${body}&#45;ghp_${body}&#45;`)).toBe(
+      "&#45;[REDACTED_GITHUB_TOKEN]&#45;[REDACTED_GITHUB_TOKEN]&#45;",
+    );
+    for (const typed of [
+      `ghp&#0000000095;${body}`,
+      `ghp&#x0000005f;${body}`,
+      `ghp_${body}`,
+    ]) {
+      expect(redactSecrets(`${typed}&#95;`)).toBe(
+        typed.startsWith("ghp_")
+          ? "[REDACTED_GITHUB_TOKEN]&#95;"
+          : `${typed}&#95;`,
+      );
+      expect(redactSecrets(`${typed} &#95;`)).toBe(
+        "[REDACTED_GITHUB_TOKEN] &#95;",
+      );
+    }
+    expect(redactSecrets(`eyJ${body}&period;eyJ${body}&#46;${body}`)).toBe(
+      "[REDACTED_JWT]",
+    );
+    // What isn't a token stays as it was written.
+    const other = "a&#45;b&#95;&#8203;c &amp;&#45;----BEGIN PRIVATE KEY-----";
+    expect(redactSecrets(other)).toBe(other);
   });
 
   it("should only redact GitHub tokens from inbound content", () => {

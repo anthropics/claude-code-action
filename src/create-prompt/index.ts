@@ -974,21 +974,28 @@ function canBeFile(mention: string): boolean {
   // A name in quotation marks can go on after a space, and a command's arguments lose a
   // backslash with the line break after it.
   if (/^["'\\]|\\$/.test(mention)) return true;
-  const name = mention.replace(QUOTATION_MARKS, "").toLowerCase();
-  const isAbsolute = name.startsWith("/");
-  const path = name.replace(/^\/+/, "");
-  const isName = /^[a-z0-9][!-~]*$/.test(path);
-  // Outside the checkout, or what isn't a file
-  const leadsOut =
-    /(?:^|\/)\.\.(?:\/|$)/.test(name) || /\.\..*\\|\\.*\.\./.test(mention);
-  if (!isName || leadsOut || /:.|^agent-/.test(name)) return true;
-  return readdirSync(isAbsolute ? "/" : process.cwd()).some((entry) => {
-    const start = entry.replace(QUOTATION_MARKS, "").toLowerCase();
-    // Claude Code leaves out some of what follows a name, such as a comma.
-    return (
-      path.startsWith(start) &&
-      /^[_.()[\]~-]*(?![a-z0-9_.()[\]~-])/.test(path.slice(start.length))
-    );
+  return [mention.replaceAll("\\", "/"), mention].some((mention) => {
+    const name = mention.replace(QUOTATION_MARKS, "").toLowerCase();
+    const isAbsolute = name.startsWith("/");
+    const path = name.replace(/^\/+/, "");
+    const isName = /^[a-z0-9][!-~]*$/.test(path);
+    // Outside the checkout, or what isn't a file
+    if (!isName || /(?:^|\/)\.\.(?:\/|$)|:.|^agent-/.test(name)) return true;
+    // Windows also has drives' letters, servers and a short form of each name.
+    if (
+      process.platform === "win32" &&
+      /^\/+[a-z](?:\/|$)|^\/\/|~\d/.test(name)
+    ) {
+      return true;
+    }
+    return readdirSync(isAbsolute ? "/" : process.cwd()).some((entry) => {
+      const start = entry.replace(QUOTATION_MARKS, "").toLowerCase();
+      // Claude Code leaves out some of what follows a name, such as a comma.
+      return (
+        path.startsWith(start) &&
+        /^[_.()[\]~-]*(?![a-z0-9_.()[\]~-])/.test(path.slice(start.length))
+      );
+    });
   });
 }
 

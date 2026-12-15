@@ -13,7 +13,12 @@ import {
   stripInvisibleCharacters,
 } from "../utils/sanitizer";
 import { githubHtmlToText } from "../utils/html-to-text";
-import { findPhrase, JOINER, type TypedText } from "../utils/typed-request";
+import {
+  cleanQuotes,
+  findPhrases,
+  JOINER,
+  type TypedText,
+} from "../utils/typed-request";
 
 // Text for the prompt from what GitHub displays. Without GitHub's rendering,
 // the text is left out, because raw Markdown isn't what people see.
@@ -78,9 +83,9 @@ export function formatBody(
 /**
  * The text that can hold the request, which the person who triggered the run typed. Where
  * the page doesn't show all of it, known hidden forms are taken out of what comes before
- * the first trigger phrase, or of all of it without one. What follows the phrase keeps them,
- * because other people's text in it can hide more than itself, and what is missing can be
- * the person's own words.
+ * the person's first trigger phrase, or of all of it without one. After it they are taken
+ * out of quotes only, each by itself, because other people's text can hide more than itself,
+ * and what is missing can be the person's own words.
  */
 export function formatTypedText(
   text: string,
@@ -93,9 +98,10 @@ export function formatTypedText(
   }
   text = redactGitHubTokens(text.replace(/\r\n?/g, "\n"));
   if (typedText?.isShown) return text;
-  const start = typedText && findPhrase(text, triggerPhrase)?.start;
-  if (start === undefined) return sanitizeContent(text);
-  const after = stripInvisibleCharacters(text.slice(start));
+  const own = [...findPhrases(text, triggerPhrase)].find(({ isOwn }) => isOwn);
+  if (!typedText || !own) return sanitizeContent(text);
+  const { start } = own;
+  const after = cleanQuotes(stripInvisibleCharacters(text.slice(start)));
   // Cleaned in one piece, because a hidden part can go on past the phrase.
   const mark = `x${randomBytes(8).toString("hex")}x`;
   const cleaned = sanitizeContent(

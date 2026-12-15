@@ -22,7 +22,7 @@ import {
   isNotDisplayed,
   isTiny,
 } from "./html-to-text";
-import { stripInvisibleCharacters } from "./sanitizer";
+import { sanitizeContent, stripInvisibleCharacters } from "./sanitizer";
 
 /** Returns the HTML GitHub shows for some Markdown, or undefined if it can't. */
 export type Render = (markdown: string) => Promise<string | undefined>;
@@ -44,17 +44,45 @@ export type TypedText = {
   quotedMentions: string[];
 };
 
-/** Where the first trigger phrase in a text is, wherever it is: also in a word or a quote. */
-export function findPhrase(
-  text: string,
-  phrase: string,
-): { start: number; end: number } | undefined {
-  if (!phrase) return undefined;
+type Phrase = { start: number; end: number; isOwn: boolean };
+
+/**
+ * Each place in a text that has the trigger phrase, also in a word or a quote, and whether
+ * it can be the person's own: by itself, as in checkContainsTrigger, and in a line that
+ * isn't quoted.
+ */
+export function* findPhrases(text: string, phrase: string): Generator<Phrase> {
+  if (!phrase) return;
   const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = new RegExp(escaped, "i").exec(text);
-  return match
-    ? { start: match.index, end: match.index + match[0].length }
-    : undefined;
+  for (const { 0: match, index: start } of text.matchAll(
+    new RegExp(escaped, "gi"),
+  )) {
+    const end = start + match.length;
+    const line = text.slice(text.lastIndexOf("\n", start) + 1, start);
+    // \s has U+FEFF, which can't be seen.
+    const isOwn =
+      /^(?:$|[^\S\uFEFF])/.test(text.charAt(start - 1)) &&
+      /^(?:$|[^\S\uFEFF]|[.,!?;:])/.test(text.charAt(end)) &&
+      !QUOTED_LINE.test(line);
+    yield { start, end, isOwn };
+  }
+}
+
+/** The text with known hidden forms taken out of each quote in it, by itself. */
+export function cleanQuotes(text: string): string {
+  const parts: { isQuoted: boolean; lines: string[] }[] = [];
+  for (const line of text.split("\n")) {
+    const isQuoted = QUOTED_LINE.test(line);
+    const part = parts.at(-1);
+    if (part?.isQuoted === isQuoted) part.lines.push(line);
+    else parts.push({ isQuoted, lines: [line] });
+  }
+  return parts
+    .map(({ isQuoted, lines }) => {
+      const part = lines.join("\n");
+      return isQuoted ? sanitizeContent(part) : part;
+    })
+    .join("\n");
 }
 
 export async function readTypedText(
@@ -65,23 +93,11 @@ export async function readTypedText(
   // It ends a line for GitHub, but Claude Code sees the next line as the same one.
   const hasLoneReturn = /\r(?!\n)/.test(text);
   text = text.replace(/\r\n?/g, "\n");
-  const found = findPhrase(text, phrase);
+  const [found] = findPhrases(text, phrase);
   const typed = found ? trimmed(text.slice(found.end)) : "";
-  // \s has U+FEFF, which can't be seen. The rest is as in checkContainsTrigger.
-  const isByItself =
-    !!found &&
-    /(?:^|[^\S\uFEFF])$/.test(text.slice(0, found.start)) &&
-    /^(?:$|[^\S\uFEFF]|[.,!?;:])/.test(text.slice(found.end));
-  // Markup can end a quote before its last line.
-  const isQuoted =
-    !!found &&
-    QUOTED_LINE.test(
-      text.slice(text.lastIndexOf("\n", found.start) + 1, found.start),
-    );
   // These can have the page show the text backwards.
   const isOverridden = /[\u202D\u202E]/.test(text);
-  const canBeUsed =
-    !!typed && isByItself && !isQuoted && !hasLoneReturn && !isOverridden;
+  const canBeUsed = !!typed && found!.isOwn && !hasLoneReturn && !isOverridden;
   if (isPlain(text)) {
     return {
       isRendered: true,
@@ -96,7 +112,7 @@ export async function readTypedText(
   const mark = `x${randomBytes(8).toString("hex")}x`;
   const [html, markedHtml] = await Promise.all([
     render(text),
-    canBeUsed
+    found && canBeUsed
       ? render(`${text.slice(0, found.end)}${mark}${text.slice(found.end)}`)
       : undefined,
   ]);

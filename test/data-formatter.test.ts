@@ -1187,6 +1187,28 @@ describe("formatTypedText", () => {
     }
   });
 
+  test("doesn't stop at a phrase that is in a quote or a word", () => {
+    for (const first of [
+      "> a <!-- @claude one -->",
+      "> @claude <!-- one -->b",
+    ]) {
+      const cleaned = format(`${first}\n\n@claude don't`);
+      expect(cleaned).not.toContain("one");
+      expect(cleaned).toEndWith("@claude don't");
+    }
+    expect(format("a@claude.test <!-- one -->\n@claude b")).toBe(
+      "a@claude.test \n@claude b",
+    );
+  });
+
+  test("cleans each quote after the phrase by itself", () => {
+    expect(
+      format(
+        "@claude a <!-- b -->\n> c <!-- one -->\n> <!--\n\ndon't\n\n> --> d",
+      ),
+    ).toBe("@claude a <!-- b -->\n> c \n> <!--\n\ndon't\n\n> --> d");
+  });
+
   test("takes them out of all that somebody else typed", () => {
     expect(format("a @claude <!-- b -->c", { isTyped: false })).toBe(
       "a @claude c",

@@ -195,7 +195,7 @@ describe("generatePrompt", () => {
               baseBranch: "main",
               claudeBranch: "claude/issue-67890-20240101-1200",
               issueNumber: "67890",
-              commentBody: "a <!-- one -->@claude b <!-- two -->c",
+              commentBody: "a <!-- one --> @claude b <!-- two -->c",
             },
             githubContext: {
               eventName: "issue_comment",
@@ -217,7 +217,7 @@ describe("generatePrompt", () => {
           false,
           "tag",
         );
-        expect(prompt).toContain(`a @claude b ${kept ? "<!-- two -->" : ""}c`);
+        expect(prompt).toContain(`a  @claude b ${kept ? "<!-- two -->" : ""}c`);
       }
     } finally {
       if (previous === undefined) delete process.env.USE_SIMPLE_PROMPT;
@@ -1625,6 +1625,8 @@ describe("extractUserRequestFromContext", () => {
       "'/etc/a'",
       "a。@/b",
       "a/.''./.''./b",
+      "x\\..\\..\\b",
+      "src\\a.ts",
     ];
     for (const mention of [
       "LICENSE",
@@ -1647,6 +1649,28 @@ describe("extractUserRequestFromContext", () => {
       '/components/ui/button";',
     ]) {
       expect(first(mention)).toBe("/deploy now");
+    }
+  });
+
+  test("knows the forms that paths have on Windows", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const first = (mention: string) =>
+      extract("maintainer", "maintainer", {
+        typed: { ...typedText, quotedMentions: [mention] },
+      });
+    const mentions = [
+      "/q/a",
+      "//server/a",
+      "\\\\server\\a",
+      "secret~1",
+      "z\\..\\a",
+    ];
+    try {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      for (const mention of mentions) expect(first(mention)).toBe(DEFAULT);
+      expect(first("types/node")).toBe("/deploy now");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
     }
   });
 
