@@ -30,7 +30,7 @@ import {
 } from "path";
 import {
   guardForOldLfs,
-  isOldLfs,
+  installedLfs,
   trustedLfsSettings,
   recordLfsConfig,
 } from "./lfs-config";
@@ -499,13 +499,17 @@ export function pinLfsConfig(ref: string): void {
 
 /**
  * Has an old Git LFS use the server it would use now for the whole session, where
- * pinLfsConfig wasn't called. The credential helpers give it a token only with that.
+ * pinLfsConfig wasn't called. The credential helpers give it a token only with that. The
+ * session can also install one.
  */
 export function pinOldLfsConfig(): void {
-  if (!isOldLfs()) return;
+  const installed = installedLfs();
+  if (installed === "current") return;
   const usesLfs =
     gitOutput("grep", "-q", "filter=lfs", "--", "*.gitattributes") !== null;
-  if (usesLfs || gitOutput("ls-files", "--error-unmatch", ":/.gitmodules")) {
+  const isAffected =
+    usesLfs || gitOutput("ls-files", "--error-unmatch", ":/.gitmodules");
+  if (installed === "old" && isAffected) {
     core.warning(
       "Git LFS is older than 3.6.1, which has a security fix. During the session it can't sign in for submodules or other repositories, and on Windows git can't either. See docs/security.md in anthropics/claude-code-action, or update Git LFS.",
     );

@@ -48,46 +48,52 @@ export function recordLfsConfig(): string {
 }
 
 /**
- * Whether the installed Git LFS is older than 3.6.1. Those pass line breaks in a server's
+ * Which Git LFS is installed. "old" is before 3.6.1. Those pass line breaks in a server's
  * URL on to git, which can make it ask for another server's credentials.
  */
-export function isOldLfs(): boolean {
-  const script = `${IS_OLD_LFS}; is_old_lfs`;
-  return spawnSync("sh", ["-c", script], { stdio: "ignore" }).status === 0;
+export function installedLfs(): "none" | "old" | "current" {
+  const script = `${CHECK_LFS}; check_lfs; [ -z "$any" ] || exit $old`;
+  const { status } = spawnSync("sh", ["-c", `${script}; exit 2`], {
+    stdio: "ignore",
+  });
+  return status === 1 ? "old" : status === 0 ? "current" : "none";
 }
 
 // Git can find another one than PATH, and its config can name a third, so this checks them
-// all. An unknown version counts as old.
-const IS_OLD_LFS = [
-  'is_old_lfs() { p="$(git config filter.lfs.process || git config filter.lfs.smudge)";',
-  'p="${p%% *}"; case "$p" in *git-lfs*) ;; *) p=: ;; esac; for v in',
-  '"$(git lfs version 2>/dev/null)" "$(git-lfs version 2>/dev/null)"',
-  '"$(eval "$p version" 2>/dev/null)"; do',
-  'case "$v" in',
-  "git-lfs/[0-2].*|git-lfs/3.[0-5].*|git-lfs/3.6.0*) return 0 ;;",
-  "''|git-lfs/[0-9]*) ;; *) return 0 ;; esac; done; return 1; }",
+// all. One whose version can't be told counts as old.
+const CHECK_LFS = [
+  'check_lfs() { any=; old=0; p="$(git config filter.lfs.process)";',
+  'p="${p%%filter-process*}"; [ -n "$p" ] || {',
+  'p="$(git config filter.lfs.smudge)"; p="${p%%smudge *}"; };',
+  '[ -z "$p" ] || { p="$(eval "$p version" 2>/dev/null)"; p="${p:-unknown}"; };',
+  'for v in "$(git lfs version 2>/dev/null)" "$(git-lfs version 2>/dev/null)" "$p"; do',
+  '[ -z "$v" ] || any=1; case "$v" in',
+  "git-lfs/[0-2].*|git-lfs/3.[0-5].*|git-lfs/3.6.0*) old=1 ;;",
+  "''|git-lfs/[0-9]*) ;; *) old=1 ;; esac; done; }",
 ].join(" ");
 
 /**
  * The start of a credential helper for `server`, in sh, that ends it without an answer if
  * an old Git LFS could be asking, unless git's config says that it uses that server. Other
- * servers can make such a version ask for a token that isn't for them, see isOldLfs, and a
+ * servers can make such a version ask for a token that isn't for them, see installedLfs, and a
  * .lfsconfig can name any server. Git LFS asks with `git credential`, as other programs do,
  * and git itself runs the helper from another process. Where the system doesn't tell which
  * process it is, this takes it for Git LFS.
  */
 export function guardForOldLfs(server: string): string {
   const { protocol, host } = new URL(server);
+  const escaped = host.replace(/[^a-z0-9:-]/g, "[$&]");
   return [
-    "is_for_lfs() { for k in lfs.url lfs.pushurl; do",
-    'case "$(git config $k | tr A-Z a-z |',
-    `sed 's#^\\(https*:\\)//[a-z0-9._-]*@#\\1//#')" in`,
-    `'${protocol}//${host}'/*) ;; *) return 1 ;; esac; done; };`,
+    "is_for_lfs() { for k in lfs.url lfs.pushurl; do git config $k | tr A-Z a-z |",
+    // A repository there, because another page could lead to another server
+    `grep -Eq '^${protocol}//([a-z0-9._-]*@)?${escaped}/[^/?#]+/[^/?#]+(/info/lfs)?/?$' ||`,
+    "return 1; done; };",
     "is_git() { { tr '\\0' '\\n' </proc/$PPID/cmdline ||",
     "ps -ww -o args= -p $PPID | tr ' ' '\\n'; } 2>/dev/null |",
     "grep -Eq '^(.*/)?(git-)?remote-https?$'; };",
-    `${IS_OLD_LFS};`,
-    "if ! is_for_lfs && ! is_git && is_old_lfs; then exit 0; fi; ",
+    `${CHECK_LFS};`,
+    'if [ "$1" = get ] && ! is_for_lfs && ! is_git; then check_lfs;',
+    "[ $old = 0 ] || exit 0; fi; ",
   ].join(" ");
 }
 
@@ -132,7 +138,7 @@ export function trustedLfsSettings(ref?: string): [string, string][] {
   const inConfig = (key: string) => read("config", "--get", key);
   const onBranch = (key: string) => {
     const value = source && read("config", ...source, "--get", key);
-    // See isOldLfs. No server needs these.
+    // See installedLfs. No server needs these.
     const unsafe = /url$/.test(key) ? /%0[ad]|[\r\n]/i : /[\r\n]/;
     const isUnsafe = unsafe.test(value ?? "");
     return isUnsafe ? undefined : value;

@@ -1183,6 +1183,9 @@ describe("session guard", () => {
           "https://example.com:8443@other.example/l",
           "https://other.example/a@example.com:8443/l",
           "https://other.example?@example.com:8443/l",
+          "https://example.com:8443/o/r.git?x",
+          "https://example.com:8443/o/r/a/b",
+          "https://exampleXcom:8443/o/r.git",
         ]) {
           git("config", "lfs.pushurl", other);
           expect(askAsLfs).toThrow();
@@ -1237,13 +1240,49 @@ describe("session guard", () => {
 
     test("knows an old Git LFS that only git's config names", () => {
       hideGitTokens("the-token", "https://example.com:8443");
-      const program = join(dir, "git-lfs-3.4.1");
+      const program = join(dir, "git lfs");
       const script = "#!/bin/sh\necho 'git-lfs/3.4.1 (GitHub; linux)'\n";
       writeFileSync(program, script, { mode: 0o755 });
-      git("config", "filter.lfs.process", `${program} filter-process`);
-      expect(askAsLfs).toThrow();
-      git("config", "filter.lfs.process", "git lfs filter-process");
-      expect(askAsLfs()).toContain(TOKEN);
+      for (const [command, isCurrent] of [
+        [`'${program}' filter-process`, false],
+        [`env X=1 '${program}' filter-process`, false],
+        ["missing filter-process", false],
+        ["git lfs filter-process", true],
+        ["git-lfs filter-process", true],
+      ] as const) {
+        git("config", "filter.lfs.process", command);
+        if (isCurrent) expect(askAsLfs()).toContain(TOKEN);
+        else expect(askAsLfs).toThrow();
+      }
+    });
+
+    test("pins the server for an old Git LFS that the session installs", () => {
+      const git_ = Bun.which("git")!;
+      const path = process.env.PATH;
+      const tools = join(dir, "tools");
+      mkdirSync(tools);
+      for (const name of ["sh", "grep", "tr", "ps"]) {
+        symlinkSync(Bun.which(name)!, join(tools, name));
+      }
+      writeFileSync(
+        join(tools, "git"),
+        `#!/bin/sh\n[ "$1" != lfs ] || exit 1\nexec '${git_}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      process.env.PATH = tools;
+      pinOldLfsConfig();
+      process.env.PATH = path;
+      hideGitTokens("the-token", "https://example.com:8443");
+      const restore = snapshotSessionFiles(() =>
+        prepareGitForSession({ hooks: true }),
+      );
+      installLfs("3.4.1");
+      try {
+        expect(askAsLfs()).toContain(TOKEN);
+      } finally {
+        restore();
+        clearSessionState();
+      }
     });
 
     test("gives git itself the token beside an old Git LFS", async () => {
