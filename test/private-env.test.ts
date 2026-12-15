@@ -94,7 +94,9 @@ describe.skipIf(process.platform === "win32")("private environment", () => {
 
     test(`${action} keeps it out with a wrapper that leaves the pipe open`, () => {
       // It also reads its input, and looks for what it shouldn't get.
-      useBun(`cat >/dev/null; env >> '${join(dir, "log")}'`);
+      useBun(
+        `cat >/dev/null; env >> '${join(dir, "log")}'\ncase "$*" in *check-private-env*) exec >/dev/null ;; esac`,
+      );
       const result = run(action, "Linux", wrapped);
       expect(result.value).toBe("the-secret=");
       expect(result.exposed).toBe(false);

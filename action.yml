@@ -299,9 +299,10 @@ runs:
           ACTION_PRIVATE_ENV_CHECK=pipe-works
           eval "$open_pipe" || exit 1
           [ -n "$INPUT_PATH_TO_BUN_EXECUTABLE" ] || exit 0
-          # Not $(...), which would wait for what a wrapper leaves running
+          # In a file, because a wrapper can change what Bun prints or returns
           result="${RUNNER_TEMP:?}/claude-pipe-check"
-          ACTION_PRIVATE_ENV_FD=3 bun --no-env-file --config="${GITHUB_ACTION_PATH}/bunfig.toml" --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" run ${GITHUB_ACTION_PATH}/base-action/src/check-private-env.ts >"$result"
+          rm -f "$result"
+          ACTION_PRIVATE_ENV_FD=3 bun --no-env-file --config="${GITHUB_ACTION_PATH}/bunfig.toml" --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" run ${GITHUB_ACTION_PATH}/base-action/src/check-private-env.ts "$result" >/dev/null || true
           grep -q pipe-works "$result"
         )
         if [ "$RUNNER_OS" = "Windows" ]; then
