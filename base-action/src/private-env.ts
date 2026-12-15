@@ -1,4 +1,4 @@
-import { closeSync, readFileSync } from "fs";
+import { closeSync, fstatSync, readFileSync } from "fs";
 
 /**
  * Takes in the variables that action.yml passes through a pipe, which keeps them out of
@@ -10,6 +10,9 @@ export function readPrivateEnv(): boolean {
   if (!fd) return false;
   let entries: string;
   try {
+    // Where a wrapper closed the pipe, the number can be that of a file of Bun's own,
+    // such as /dev/urandom, which never ends.
+    if (!fstatSync(fd).isFIFO()) throw new Error("not a pipe");
     entries = readFileSync(fd, "utf8");
     closeSync(fd);
   } catch {

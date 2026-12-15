@@ -299,11 +299,14 @@ runs:
           ACTION_PRIVATE_ENV_CHECK=pipe-works
           eval "$open_pipe" || exit 1
           [ -n "$INPUT_PATH_TO_BUN_EXECUTABLE" ] || exit 0
-          # In a file, because a wrapper can change what Bun prints or returns
-          result="$(mktemp "${RUNNER_TEMP:?}/claude-pipe-check.XXXXXX")"
-          trap 'rm -f "$result"' EXIT
-          ACTION_PRIVATE_ENV_FD=3 bun --no-env-file --config="${GITHUB_ACTION_PATH}/bunfig.toml" --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" run ${GITHUB_ACTION_PATH}/base-action/src/check-private-env.ts "$result" >/dev/null || true
-          grep -q pipe-works "$result"
+          # Bun reports through a file that this script opens, because a wrapper can
+          # change what Bun prints or returns, or run it as another user. Apart from Bun,
+          # this doesn't depend on what is on the PATH.
+          result="${RUNNER_TEMP:?}/claude-pipe-check.$$.$RANDOM"
+          set -o noclobber
+          trap 'command -p rm -f "$result" || true' EXIT
+          ACTION_PRIVATE_ENV_FD=3 bun --no-env-file --config="${GITHUB_ACTION_PATH}/bunfig.toml" --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" run ${GITHUB_ACTION_PATH}/base-action/src/check-private-env.ts 4>"$result" >/dev/null || true
+          [ "$(<"$result")" = pipe-works ]
         )
         if [ "$RUNNER_OS" = "Windows" ]; then
           :
