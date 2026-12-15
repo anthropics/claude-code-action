@@ -579,7 +579,7 @@ ${
   eventData.commentBody
     ? `
 <trigger_comment>
-${sanitizeContent(eventData.commentBody)}
+${githubData.requestText ?? sanitizeContent(eventData.commentBody)}
 </trigger_comment>`
     : ""
 }
@@ -710,7 +710,7 @@ ${
     eventData.eventName === "pull_request_review") &&
   eventData.commentBody
     ? `<trigger_comment>
-${sanitizeContent(eventData.commentBody)}
+${githubData.requestText ?? sanitizeContent(eventData.commentBody)}
 </trigger_comment>`
     : ""
 }
@@ -927,7 +927,10 @@ function formatRequestOrBody(
     eventName === "pull_request" ||
     eventName === "pull_request_target";
   return isRequest && isBodyFromActor(context, githubData)
-    ? formatTypedBody(contextData.body, imageUrlMap)
+    ? formatTypedBody(
+        githubData.requestText ?? sanitizeContent(contextData.body),
+        imageUrlMap,
+      )
     : formatBody(contextData.body, imageUrlMap, contextData.bodyHTML);
 }
 
@@ -957,6 +960,8 @@ export function extractUserRequestFromContext(
   // so it only comes from the person who passed the permission check. When
   // someone else triggers the run, for example by labeling another person's
   // issue or editing their comment, that text stays ordinary context.
+  // What GitHub doesn't display is already out of requestText, so a hidden
+  // trigger phrase can't start the request.
 
   // For comment events, extract from comment body
   if (
@@ -970,14 +975,17 @@ export function extractUserRequestFromContext(
       getCommentOrReviewAuthor(context.githubContext),
       context.githubContext?.actor,
     )
-      ? extractUserRequest(eventData.commentBody, triggerPhrase)
+      ? extractUserRequest(
+          githubData.requestText ?? sanitizeContent(eventData.commentBody),
+          triggerPhrase,
+        )
       : null;
   }
 
   // For issue/PR events triggered by body content, extract from the body.
   if (githubData.contextData?.body && isBodyFromActor(context, githubData)) {
     const request = extractUserRequest(
-      githubData.contextData.body,
+      githubData.requestText ?? sanitizeContent(githubData.contextData.body),
       triggerPhrase,
     );
     if (request) {
