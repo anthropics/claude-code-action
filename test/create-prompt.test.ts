@@ -419,6 +419,9 @@ describe("generatePrompt", () => {
       expect(generate(true, opened, { author: "writer" })).toContain(inBody);
       const prompt = generate(true, opened);
       expect(prompt).not.toContain(inBody);
+      expect(prompt).toContain(
+        "Nobody typed a request. This run was triggered by: pull request opened. That is",
+      );
       expect(prompt).toContain("other comments, the pull request body, ");
     });
 
