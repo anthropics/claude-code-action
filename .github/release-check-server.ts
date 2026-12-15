@@ -1,3 +1,5 @@
+import { readdirSync } from "fs";
+
 // Temporary: stands in for the model on runners where this repository doesn't run Claude.
 // It asks for one shell command, then ends the turn.
 type Block =
@@ -58,6 +60,29 @@ function stream(block: Block, model: string) {
   });
 }
 
+const MCP_TOOL = "mcp__github_ci__get_ci_status";
+
+// How Claude Code got its MCP config, and how many config files there are now
+function logConfig() {
+  const command =
+    process.platform === "win32"
+      ? [
+          "powershell",
+          "-NoProfile",
+          "-Command",
+          "Get-CimInstance Win32_Process | ForEach-Object CommandLine",
+        ]
+      : ["ps", "-axww", "-o", "args"];
+  const args = Bun.spawnSync(command).stdout.toString();
+  if (/--mcp-config[= ]"?[^\s"{]*claude-mcp-config-/.test(args))
+    console.log("config as: file");
+  if (/--mcp-config[= ]"?\{/.test(args)) console.log("config as: argument");
+  const files = readdirSync(process.env.RUNNER_TEMP!).filter((name) =>
+    name.startsWith("claude-mcp-config-"),
+  );
+  console.log("config files now:", files.length);
+}
+
 Bun.serve({
   port: 8787,
   hostname: "127.0.0.1",
@@ -68,10 +93,28 @@ Bun.serve({
     const results = body.messages
       .flatMap((m: any) => (Array.isArray(m.content) ? m.content : []))
       .filter((c: any) => c.type === "tool_result");
+    const names = (body.tools ?? []).map((t: any) => t.name);
+    if (!names.includes("Bash"))
+      return stream({ type: "text", text: "done" }, body.model);
+    logConfig();
     for (const r of results)
-      console.log("command result:", !!r.is_error, JSON.stringify(r.content));
-    const canRun = (body.tools ?? []).some((t: any) => t.name === "Bash");
-    if (!canRun || results.length > 0)
+      if (r.tool_use_id === "toolu_1")
+        console.log("command result:", !!r.is_error, JSON.stringify(r.content));
+      else {
+        const ok =
+          !r.is_error && JSON.stringify(r.content).includes("total_runs");
+        console.log("get_ci_status:", ok ? "ok" : "failed");
+      }
+    console.log(
+      "MCP tools:",
+      names.filter((n: string) => n.startsWith("mcp__")),
+    );
+    if (results.length === 1)
+      return stream(
+        { type: "tool_use", id: "toolu_2", name: MCP_TOOL, input: {} },
+        body.model,
+      );
+    if (results.length > 1)
       return stream({ type: "text", text: "done" }, body.model);
     return stream(
       {

@@ -80,7 +80,7 @@ jobs:
 
       - name: Run the action
         id: claude
-        uses: anthropics/claude-code-action@ea94c5a800710a9cf760c5eb9ba06f3a3d36851b
+        uses: anthropics/claude-code-action@9edcec4475e3cbbcb2f4154654365508c78ca627
         with:
           github_token: ${{ github.token }}
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -98,6 +98,17 @@ jobs:
             --permission-mode auto
             --model claude-opus-5
             ${{ matrix.prompt && '--allowedTools "Edit,Write,Bash(git add:*),Bash(git commit:*),Bash(git push:*)"' || '' }}
+
+      - name: Check the MCP servers and their config
+        if: always()
+        env:
+          LOG: ${{ steps.claude.outputs.execution_file }}
+          TRACKED: ${{ matrix.prompt != 'true' }}
+        run: |
+          test "$(find "$RUNNER_TEMP" -maxdepth 1 -name 'claude-mcp-config-*' | wc -l)" -eq 0
+          jq -c '.[] | select(.type == "system" and .subtype == "init") | .mcp_servers' "$LOG"
+          jq -r '[.[] | .message.content? | arrays | .[]] as $c | [$c[] | select(.type == "tool_use" and (.name | startswith("mcp__")))][] | .id as $id | "\(.name) \(if any($c[]; .type == "tool_result" and .tool_use_id == $id and (.is_error | not)) then "ok" else "failed" end)"' "$LOG" | tee "$RUNNER_TEMP/mcp-calls"
+          if [ "$TRACKED" = true ]; then grep -q 'update_claude_comment ok' "$RUNNER_TEMP/mcp-calls"; fi
 
       - name: Check that Claude's commit reached the branch
         if: always()
@@ -155,7 +166,7 @@ jobs:
         run: |
           git clone -q "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/action"
           cd "$RUNNER_TEMP/action"
-          git checkout -q ea94c5a800710a9cf760c5eb9ba06f3a3d36851b
+          git checkout -q 9edcec4475e3cbbcb2f4154654365508c78ca627
           bun install --production
           yq '.runs.steps[] | select(.id == "run") | .run' action.yml > "$RUNNER_TEMP/run.sh"
           repo="repos/$GITHUB_REPOSITORY"
@@ -206,22 +217,34 @@ jobs:
 
   # The action on Windows and macOS, with a stand-in for the model, against the last release for comparison
   platform:
-    name: ${{ matrix.os }} ${{ matrix.version }} ${{ matrix.bun }} ${{ matrix.stops && 'stops' || '' }}
+    name: ${{ matrix.os }} ${{ matrix.version }} ${{ matrix.bun }} ${{ matrix.stops && 'stops' || '' }} config as ${{ matrix.config }}
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz' && github.event.label.name == 'windows'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     permissions:
       contents: write
       pull-requests: write
+      actions: read
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
         include:
-          - { os: macos-latest, version: main }
-          - { os: windows-latest, version: main }
-          - { os: ubuntu-latest, version: main }
-          - { os: ubuntu-latest, version: main, bun: shell }
+          - { os: macos-latest, version: main, config: file }
+          - { os: ubuntu-latest, version: main, config: file }
+          - { os: windows-latest, version: main, config: argument }
+          - {
+              os: windows-latest,
+              version: main,
+              config: file,
+              bots: "dependabot[bot]",
+            }
+          - {
+              os: ubuntu-latest,
+              version: main,
+              config: argument,
+              executable: true,
+            }
     defaults:
       run:
         shell: bash
@@ -256,6 +279,12 @@ jobs:
         run: |
           & ([scriptblock]::Create((irm https://claude.ai/install.ps1))) 2.1.348
           "CLAUDE_EXE=$env:USERPROFILE\.local\bin\claude.exe" >> $env:GITHUB_ENV
+
+      - name: Install Claude Code for a run with its own executable
+        if: matrix.executable
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash -s 2.1.348
+          echo "CLAUDE_EXE=$HOME/.local/bin/claude" >> "$GITHUB_ENV"
 
       # A Bun of the workflow's own: the program itself, or a wrapper that closes what it inherits
       - name: Choose Bun
@@ -293,7 +322,7 @@ jobs:
         id: main
         if: matrix.version == 'main'
         continue-on-error: ${{ matrix.stops || false }}
-        uses: anthropics/claude-code-action@ea94c5a800710a9cf760c5eb9ba06f3a3d36851b
+        uses: anthropics/claude-code-action@9edcec4475e3cbbcb2f4154654365508c78ca627
         with:
           github_token: ${{ github.token }}
           anthropic_api_key: not-a-key
@@ -303,7 +332,18 @@ jobs:
           prompt: Release check
           plugin_marketplaces: ./release-check-plugins
           plugins: note@release-check
-          claude_args: --allowedTools Bash
+          allowed_bots: ${{ matrix.bots }}
+          claude_args: --allowedTools Bash,mcp__github_ci__get_ci_status
+
+      - name: Check the MCP server and its config
+        if: always() && !matrix.stops
+        env:
+          WANT: ${{ matrix.config }}
+        run: |
+          cat "$RUNNER_TEMP/server.log"
+          grep -q '^config as: '"$WANT"'$' "$RUNNER_TEMP/server.log"
+          grep -q '^get_ci_status: ok$' "$RUNNER_TEMP/server.log"
+          test "$(find "$RUNNER_TEMP" -maxdepth 1 -name 'claude-mcp-config-*' | wc -l)" -eq 0
 
       - name: Check that the run stopped without a commit
         if: always() && matrix.stops
