@@ -1114,61 +1114,92 @@ describe("formatReviewComments", () => {
 });
 
 describe("formatTypedText", () => {
-  const read = (isShown = false) => ({
-    isRendered: true,
-    isShown,
-    hasRequest: true,
-    request: undefined,
-    quotedMentions: [],
-  });
+  const format = (
+    text: string,
+    {
+      isShown = false,
+      isTyped = true,
+      images = {},
+    }: {
+      isShown?: boolean;
+      isTyped?: boolean;
+      images?: Record<string, string>;
+    } = {},
+  ) =>
+    formatTypedText(
+      text,
+      isTyped
+        ? {
+            isRendered: true,
+            isShown,
+            hasRequest: true,
+            request: undefined,
+            quotedMentions: [],
+          }
+        : undefined,
+      "@claude",
+      new Map(Object.entries(images)),
+    );
+  const IMAGE =
+    "https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555";
 
   test("keeps text as typed if the page shows all of it", () => {
-    expect(
-      formatTypedText("@claude fix:\n    a\n      b", read(true), new Map()),
-    ).toBe("@claude fix:\n    a\n      b");
+    const text = "Hi <b>\n@claude fix:\n    a\n      b";
+    expect(format(text, { isShown: true })).toBe(text);
   });
 
-  test("names the local copies of images in text kept as typed", () => {
-    const url = "https://github.com/user-attachments/assets/a";
-    expect(
-      formatTypedText(
-        `@claude fix ![image](${url})`,
-        read(true),
-        new Map([[url, "/tmp/github-images/a.png"]]),
-      ),
-    ).toBe("@claude fix ![image](/tmp/github-images/a.png)");
+  test("names the local copies of images", () => {
+    for (const isShown of [true, false]) {
+      expect(
+        format(`![](${IMAGE}) @claude see ![a](${IMAGE})`, {
+          isShown,
+          images: { [IMAGE]: "/tmp/a.png" },
+        }),
+      ).toBe("![](/tmp/a.png) @claude see ![a](/tmp/a.png)");
+    }
   });
 
-  test("otherwise takes out known hidden forms, and keeps the person's words", () => {
-    expect(
-      formatTypedText(
-        "> a\n> <!--\n\n@claude fix List<string><!-- b -->",
-        read(),
-        new Map(),
-      ),
-    ).not.toContain("<!-- b");
-    expect(
-      formatTypedText(
-        "@claude don't use List<string> <!-- b -->\n> <!--\n\nplease",
-        read(),
-        new Map(),
-      ),
-    ).toMatch(/^@claude don't use List<string> [^]*please$/);
+  test.each([
+    ['@claude add `<input placeholder="Email">` ![a](b.png) <!-- c -->'],
+    ["> Delete it.\n> <!-- title='\n\n@claude please don't do this"],
+    ["> a\n> <!--\n\n@Claude don't\n\n> --> b"],
+  ])("keeps the words after the phrase if it doesn't (%j)", (text) => {
+    expect(format(text)).toEndWith(text.slice(text.search(/@claude/i)));
   });
 
-  test("cleans the text if GitHub couldn't render it", () => {
-    expect(formatTypedText("fix <!-- note -->this", read(), new Map())).toBe(
-      "fix this",
+  test("takes known hidden forms out of what comes before the phrase", () => {
+    expect(format("a <!-- b -->c\r\n@claude <!-- d -->\r\ne")).toBe(
+      "a c\n@claude <!-- d -->\ne",
     );
-    const url =
-      "https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555";
-    expect(
-      formatTypedText(
-        `see ![](${url})`,
-        read(),
-        new Map([[url, "/tmp/a.png"]]),
-      ),
-    ).toBe("see ![](/tmp/a.png)");
+    expect(format("a <!-- b -->c")).toBe("a c");
+  });
+
+  test("takes out a hidden form that goes on past the phrase", () => {
+    for (const hidden of [
+      "<!-- one, cc @claude -->",
+      "![one @claude](b)",
+      '<b title="one @claude">',
+    ]) {
+      expect(format(`> a ${hidden}\n\n@claude don't`)).not.toContain("one");
+      expect(format(`> a ${hidden}\n\n@claude don't`)).toEndWith(
+        "@claude don't",
+      );
+    }
+  });
+
+  test("takes them out of all that somebody else typed", () => {
+    expect(format("a @claude <!-- b -->c", { isTyped: false })).toBe(
+      "a @claude c",
+    );
+  });
+
+  test("leaves out tokens and characters that can't be seen", () => {
+    const token = `ghp_${"a".repeat(36)}`;
+    // The lower case of İ is longer.
+    expect(format(`${"İ".repeat(12)} @claude ${token} <b>`)).not.toContain(
+      token.slice(4),
+    );
+    expect(format("a @claude b\u200b\u{e0041}c")).toBe("a @claude bc");
   });
 });
 

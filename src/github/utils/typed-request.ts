@@ -46,15 +46,25 @@ export type TypedText = {
 // More phrases than this are not looked at.
 const MAX_PHRASES = 50;
 
+/**
+ * Reads the text that `phrase` is in. A bot can pass on other people's text in its own
+ * without a quote, so in a bot's text only the very first phrase counts.
+ */
 export async function readTypedText(
   text: string,
   phrase: string,
   render: Render,
+  isFromBot = false,
 ): Promise<TypedText> {
   // It ends a line for GitHub, but Claude Code sees the next line as the same one.
   const hasLoneReturn = /\r(?!\n)/.test(text);
   text = text.replace(/\r\n?/g, "\n");
   const phrases = findPhrases(text, phrase);
+  // Such as in the name of another bot
+  const isFirst =
+    text.toLowerCase().indexOf(phrase.toLowerCase()) + phrase.length ===
+    phrases[0]?.end;
+  const canHaveRequest = !hasLoneReturn && (!isFromBot || isFirst);
   const first = phrases.find(({ isByItself }) => isByItself);
   const typed = first && trimmed(text, first.end, text.length);
   const hasRequest = !!typed;
@@ -63,7 +73,7 @@ export async function readTypedText(
       isRendered: true,
       isShown: true,
       hasRequest,
-      request: (phrases[0] === first && !hasLoneReturn && typed) || undefined,
+      request: (phrases[0] === first && canHaveRequest && typed) || undefined,
       quotedMentions: [],
     };
   }
@@ -77,7 +87,7 @@ export async function readTypedText(
   );
   const [html, markedHtml] = await Promise.all([
     render(text),
-    hasRequest && !hasLoneReturn ? render(marked) : undefined,
+    hasRequest && canHaveRequest ? render(marked) : undefined,
   ]);
   if (html === undefined) {
     return {
@@ -92,7 +102,7 @@ export async function readTypedText(
   const found =
     markedHtml === undefined
       ? undefined
-      : findRequest(text, phrases, page, readPage(markedHtml), name);
+      : findRequest(text, phrases, page, readPage(markedHtml), name, isFromBot);
   const isWhole =
     found?.shownEnd === undefined || (await endsPage(found.shownEnd));
   const isShown = compare(text, 0, page, 0).end === text.length;
@@ -167,6 +177,7 @@ function findRequest(
   page: Page,
   markedPage: Page,
   name: string,
+  isFromBot: boolean,
 ): Found | undefined {
   const mark = new RegExp(`${name}(\\d+)x`, "g");
   // If the marks changed anything else, they tell nothing about the page.
@@ -188,17 +199,12 @@ function findRequest(
     });
     marksBefore += match.length;
   }
-  // The first one is the person's, unless it is in a quote, in code or the like. If that
-  // one can't be used, a later one could be somebody else's. The same goes if a quote before
-  // it could have set it apart.
-  const quote = text.split("\n").findIndex((line) => QUOTED_LINE.test(line));
-  const lineOf = (position: number) =>
-    text.slice(0, position).split("\n").length - 1;
+  // The first one that isn't in a quoted line is the person's. If that one can't be used,
+  // a later one could be somebody else's.
   for (const [i, { end, isByItself }] of phrases.entries()) {
     const place = places.get(i);
     const line = text.slice(text.lastIndexOf("\n", end - 1) + 1, end);
-    if (QUOTED_LINE.test(line)) continue;
-    if (place?.isApart && (quote < 0 || lineOf(end) < quote)) continue;
+    if (!isFromBot && QUOTED_LINE.test(line)) continue;
     if (!place || place.isApart || !isByItself) return undefined;
     return requestAt(text, end, page, place.position);
   }
@@ -239,7 +245,8 @@ function isOnlyComments(text: string): boolean {
   let rest = text.trim();
   while (rest.startsWith("<!--")) {
     const end = rest.indexOf("-->");
-    if (end < 0) return false;
+    // One that another one ends can hide more than it was meant to.
+    if (end < 0 || rest.slice(1, end).includes("<!--")) return false;
     rest = rest.slice(end + "-->".length).trimStart();
   }
   return rest === "";
@@ -278,7 +285,7 @@ const BLOCK =
 // as the lines of a file that a link leads to, which other people can have written.
 const TYPED_CLASS =
   /(?:^| )(?:snippet-clipboard-content|highlight-(?:source|text)-\S+|markdown-heading|email-\S+)(?: |$)/;
-const ISSUE_REFERENCE = /^(?:[\w.-]+\/[\w.-]+)?#\d+(?:\(\w+\))?$/;
+const ISSUE_REFERENCE = /^(?:(?:[\w.-]+\/[\w.-]+)?#|GH-)\d+(?:\(\w+\))?$/i;
 // Stands for something that the text can't have
 const NOT_TYPED = "\0";
 

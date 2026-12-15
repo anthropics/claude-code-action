@@ -173,6 +173,56 @@ describe("generatePrompt", () => {
   );
 
   test.each([
+    ["writer", true],
+    ["someone-else", false],
+  ])("keeps what a comment by %s hides after the phrase: %p", (login, kept) => {
+    const previous = process.env.USE_SIMPLE_PROMPT;
+    try {
+      for (const simple of ["false", "true"]) {
+        process.env.USE_SIMPLE_PROMPT = simple;
+        const prompt = generatePrompt(
+          {
+            repository: "owner/repo",
+            claudeCommentId: "12345",
+            triggerPhrase: "@claude",
+            eventData: {
+              eventName: "issue_comment",
+              commentId: "67890",
+              isPR: false,
+              baseBranch: "main",
+              claudeBranch: "claude/issue-67890-20240101-1200",
+              issueNumber: "67890",
+              commentBody: "a <!-- one -->@claude b <!-- two -->c",
+            },
+            githubContext: {
+              eventName: "issue_comment",
+              actor: "writer",
+              inputs: {},
+              payload: { comment: { user: { login } } },
+            } as any,
+          },
+          {
+            ...mockGitHubData,
+            typedText: {
+              isRendered: true,
+              isShown: false,
+              hasRequest: true,
+              request: undefined,
+              quotedMentions: [],
+            },
+          },
+          false,
+          "tag",
+        );
+        expect(prompt).toContain(`a @claude b ${kept ? "<!-- two -->" : ""}c`);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.USE_SIMPLE_PROMPT;
+      else process.env.USE_SIMPLE_PROMPT = previous;
+    }
+  });
+
+  test.each([
     ["issues", "writer", true],
     ["issues", "someone-else", false],
     ["pull_request", "writer", true],
@@ -1563,9 +1613,12 @@ describe("extractUserRequestFromContext", () => {
       "~/a",
       '"a',
       '"a b/../../c',
+      "a\\",
       "a/../../b",
       "../a",
       '"a b"',
+      '"a"/../../b',
+      '"LICENSE"',
       "a:b",
       "'/etc/a'",
       "a。@/b",
@@ -1589,6 +1642,8 @@ describe("extractUserRequestFromContext", () => {
       "types/node",
       "src.route('/x')",
       "srcs",
+      '"Hello";',
+      '/components/ui/button";',
     ]) {
       expect(first(mention)).toBe("/deploy now");
     }
@@ -1603,6 +1658,13 @@ describe("extractUserRequestFromContext", () => {
     expect(
       extract("outsider", "maintainer", { prompt: "See @docs/a.md" }),
     ).toBe(expected);
+  });
+
+  test("leaves out what quoted lines of the workflow's prompt mention", () => {
+    const prompt = "See @docs/a.md\n> @b.md\n  > c @d.md\r\n";
+    expect(extract("maintainer", "maintainer", { prompt })).not.toMatch(
+      /@[bd]\.md/,
+    );
   });
 
   test("redacts a token", () => {

@@ -408,6 +408,7 @@ type FetchDataParams = {
   originalBody?: string | null;
   /** The text that can hold the request, as typed. */
   requestText?: string;
+  isRequestFromBot?: boolean;
   triggerPhrase?: string;
   includeCommentsByActor?: string;
   excludeCommentsByActor?: string;
@@ -439,6 +440,7 @@ export async function fetchGitHubData({
   originalTitle,
   originalBody,
   requestText,
+  isRequestFromBot,
   triggerPhrase = "",
   includeCommentsByActor,
   excludeCommentsByActor,
@@ -694,8 +696,11 @@ export async function fetchGitHubData({
     imageUrlMap,
     triggerDisplayName,
     typedText: requestText
-      ? await readTypedText(requestText, triggerPhrase, (text) =>
-          renderMarkdown(octokits, text, repository),
+      ? await readTypedText(
+          requestText,
+          triggerPhrase,
+          (text) => renderMarkdown(octokits, text, repository),
+          isRequestFromBot,
         )
       : undefined,
   };

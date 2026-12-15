@@ -579,7 +579,7 @@ ${
   eventData.commentBody
     ? `
 <trigger_comment>
-${formatTypedText(eventData.commentBody, githubData.typedText, githubData.imageUrlMap)}
+${formatTriggerComment(eventData.commentBody, context, githubData)}
 </trigger_comment>`
     : ""
 }
@@ -710,7 +710,7 @@ ${
     eventData.eventName === "pull_request_review") &&
   eventData.commentBody
     ? `<trigger_comment>
-${formatTypedText(eventData.commentBody, githubData.typedText, githubData.imageUrlMap)}
+${formatTriggerComment(eventData.commentBody, context, githubData)}
 </trigger_comment>`
     : ""
 }
@@ -913,7 +913,7 @@ function isBodyFromActor(
 /**
  * The issue or pull request body for the prompt, as GitHub displays it. On an
  * issue or pull request event the body is the request, so if the person who
- * triggered the run wrote it, it stays as typed, like a triggering comment.
+ * triggered the run wrote it, formatTypedText treats it like a triggering comment.
  */
 function formatRequestOrBody(
   context: PreparedContext,
@@ -927,8 +927,33 @@ function formatRequestOrBody(
     eventName === "pull_request" ||
     eventName === "pull_request_target";
   return isRequest && isBodyFromActor(context, githubData)
-    ? formatTypedText(contextData.body, githubData.typedText, imageUrlMap)
+    ? formatTypedText(
+        contextData.body,
+        githubData.typedText,
+        context.triggerPhrase,
+        imageUrlMap,
+      )
     : formatBody(contextData.body, imageUrlMap, contextData.bodyHTML);
+}
+
+function isCommentFromActor({ githubContext }: PreparedContext): boolean {
+  return isSameLogin(
+    getCommentOrReviewAuthor(githubContext),
+    githubContext?.actor,
+  );
+}
+
+function formatTriggerComment(
+  text: string,
+  context: PreparedContext,
+  { typedText, imageUrlMap }: FetchDataResult,
+): string {
+  return formatTypedText(
+    text,
+    isCommentFromActor(context) ? typedText : undefined,
+    context.triggerPhrase,
+    imageUrlMap,
+  );
 }
 
 // Claude Code expands slash commands and @ mentions in the last text block only. So
@@ -938,25 +963,29 @@ const DEFAULT_REQUEST = "Please follow the instructions above.";
 
 /**
  * Whether Claude Code could attach something for what follows an @. Most in quotes and code
- * are names of people, decorators or packages, and nothing in the checkout has such a name.
+ * are names of people, decorators or packages, and nothing in the checkout has such a name,
+ * or imports such as "@/components", with nothing of that name at the root of the disk.
  * What isn't plainly one of those counts as a file.
  */
 function canBeFile(mention: string): boolean {
-  // A name in quotation marks can go on after a space.
-  if (/^["'\\]/.test(mention)) return true;
+  // A name can go on after a space in quotation marks that aren't closed before it, and
+  // after a line break with a backslash before it, which a command's arguments lose.
+  if (/^(["'])(?!.+\1)|^\\|\\$/.test(mention)) return true;
   // A command's arguments lose these.
   const name = mention.replace(/["'\\]/g, "").toLowerCase();
-  const isName = /^[a-z0-9][!-~]*$/.test(name);
+  const isAbsolute = name.startsWith("/");
+  const path = name.replace(/^\/+/, "");
+  const isName = /^[a-z0-9][!-~]*$/.test(path);
   // Outside the checkout, or what isn't a file
   const leadsOut =
     /(?:^|\/)\.\.(?:\/|$)/.test(name) || /\.\..*\\|\\.*\.\./.test(mention);
   if (!isName || leadsOut || /:.|^agent-/.test(name)) return true;
-  return readdirSync(process.cwd()).some((entry) => {
+  return readdirSync(isAbsolute ? "/" : process.cwd()).some((entry) => {
     const start = entry.toLowerCase();
     // Claude Code leaves out some of what follows a name, such as a comma.
     return (
-      name.startsWith(start) &&
-      /^[_.()[\]~-]*(?![a-z0-9_.()[\]~-])/.test(name.slice(start.length))
+      path.startsWith(start) &&
+      /^[_.()[\]~-]*(?![a-z0-9_.()[\]~-])/.test(path.slice(start.length))
     );
   });
 }
@@ -981,12 +1010,17 @@ export function extractUserRequestFromContext(
     eventData.eventName === "pull_request_review_comment" ||
     eventData.eventName === "pull_request_review";
   const isTypedByActor = isComment
-    ? isSameLogin(getCommentOrReviewAuthor(githubContext), githubContext?.actor)
+    ? isCommentFromActor(context)
     : isBodyFromActor(context, githubData);
 
-  // The workflow's own prompt can mention files. It is in the prompt already.
+  // The workflow's own prompt can mention files. It is in the prompt already. Claude Code
+  // doesn't attach what a quoted line mentions.
+  const workflowPrompt = (githubContext?.inputs?.prompt ?? "")
+    .split("\n")
+    .filter((line) => !/^\s*>/.test(line))
+    .join("\n");
   const files = [
-    ...(githubContext?.inputs?.prompt ?? "").matchAll(
+    ...workflowPrompt.matchAll(
       /(?<=^|[\s\u3002\u3001\uFF1F\uFF01])@(?:"[^"\n]*"|[^\s@]\S*)/g,
     ),
   ].map(([mention]) => mention);
