@@ -46,11 +46,6 @@ describe("readTypedText", () => {
 
   test.each([
     [
-      "in a comment",
-      "a <!-- @claude /one -->\n\n@claude /two",
-      "<p>a </p>\n<p>@claude{1} /two</p>",
-    ],
-    [
       "in a quote",
       "> @claude /one\n\n@claude /two",
       "<blockquote><p>@claude{0} /one</p></blockquote><p>@claude{1} /two</p>",
@@ -106,6 +101,121 @@ describe("readTypedText", () => {
     const result = await read(text, html);
     expect(result.request).toBeUndefined();
     expect(result.isShown).toBe(false);
+  });
+
+  test("doesn't go on to a later phrase if the first one can't be used", async () => {
+    for (const [text, html] of [
+      ["<!-- @claude a -->\nb: @claude /c", "<p>b: @claude{1} /c</p>"],
+      [
+        "**@claude** a\n\nb: @claude /c",
+        "<p><strong>@claude{0}</strong> a</p><p>b: @claude{1} /c</p>",
+      ],
+    ]) {
+      const result = await readTypedText(text!, "@claude", async (markdown) => {
+        const marks = markdown.match(/x[0-9a-f]{16}x\d+x/g) ?? [];
+        return html!.replace(/\{(\d)\}/g, (_, i) => marks[Number(i)] ?? "");
+      });
+      expect(result.request).toBeUndefined();
+    }
+    expect(await request("(@claude) a. b: @claude /c", "")).toBeUndefined();
+  });
+
+  test("has no request if a line ends in a way that Claude Code doesn't know", async () => {
+    const html =
+      "<p>@claude{} a</p><blockquote><p>b</p></blockquote><p>see @/c</p>";
+    for (const [end, isUsed] of [
+      ["\r", false],
+      ["\r\n", true],
+    ] as const) {
+      const text = `@claude a\n\n> b${end}${end}see @/c`;
+      expect(!!(await request(text, html))).toBe(isUsed);
+    }
+    expect(await request("@claude a\rb", "")).toBeUndefined();
+  });
+
+  test("has what a quote hides outside itself", async () => {
+    const text = "> a\n> <!--\n\n@claude don't do this";
+    const render = async (markdown: string) =>
+      markdown.includes("<!--")
+        ? "<blockquote><p>a</p></blockquote>"
+        : "<p>@claude don't do this</p>";
+    const result = await readTypedText(text, "@claude", render);
+    expect(result.request).toBeUndefined();
+    expect(result.unquoted?.html).toBe("<p>@claude don't do this</p>");
+
+    const closed = await readTypedText(
+      "> a <!-- b -->\n\n@claude c",
+      "@claude",
+      async (markdown) =>
+        `${markdown.includes("> a") ? "<blockquote><p>a</p></blockquote>" : ""}<p>@claude c</p>`,
+    );
+    expect(closed.isShown).toBe(false);
+    expect(closed.unquoted).toBeUndefined();
+  });
+
+  test("lists a mention that another one or a quotation mark hides", async () => {
+    const link = "[b](https://e.test/#é@x。@/c)";
+    const result = await read(
+      `@claude /d ${link} \`"@/e"\``,
+      '<p>@claude{} /d <a href="https://e.test/#é@x。@/c">b</a> <code>"@/e"</code></p>',
+    );
+    expect(result.request).toBeDefined();
+    expect(result.quotedMentions).toEqual(["x。@/c)", '/e"`']);
+  });
+
+  test("checks a mention that starts in a link up to the next space", async () => {
+    const result = await read(
+      "@claude /d [b](https://e.test/。@a)/../../c",
+      '<p>@claude{} /d <a href="https://e.test/。@a">b</a>/../../c</p>',
+    );
+    expect(result.request).toBeDefined();
+    expect(result.quotedMentions).toEqual(["a)/../../c"]);
+  });
+
+  test("skips a phrase that a quoted line hides", async () => {
+    const html = "<blockquote><p>a </p></blockquote><p>@claude{1} /c</p>";
+    const result = await readTypedText(
+      "> a <!-- @claude /b -->\n\n@claude /c",
+      "@claude",
+      async (markdown) => {
+        const marks = markdown.match(/x[0-9a-f]{16}x\d+x/g) ?? [];
+        return html.replace("{1}", marks[1] ?? "");
+      },
+    );
+    expect(result.request).toBe("/c");
+  });
+
+  test("doesn't skip a first phrase that a quote could have set apart", async () => {
+    const text =
+      "> a </blockquote><details>\n\n@claude wait\n\n> </details>\n\nb: @claude /c";
+    const html =
+      "<blockquote><p>a</p></blockquote><details><p>@claude{} wait</p><blockquote></blockquote></details><p>b: @claude{} /c</p>";
+    expect(await request(text, html)).toBeUndefined();
+    expect(
+      await request(
+        "`@claude a`\n\n@claude /c",
+        "<p><code>@claude{} a</code></p><p>@claude{} /c</p>",
+      ),
+    ).toBe("/c");
+  });
+
+  test("lists tag-like text that the page leaves out", async () => {
+    const { droppedTags } = await read(
+      "@claude use Promise<void>, <Foo /> and `Set<a>` <b>x</b> <i title='c'>\n> <Bar>\n<!-- <Baz> -->",
+      "<p>@claude{} use Promise,  and <code>Set&lt;a&gt;</code> <b>x</b> <i></i></p><blockquote></blockquote>",
+    );
+    expect(droppedTags).toEqual(["Promise<void>", "<Foo />"]);
+  });
+
+  test("knows tags that fold text", async () => {
+    const text =
+      "@claude /fix\n\n<details><summary>a</summary>\n\nb @/c\n\n</details>";
+    const result = await read(
+      text,
+      "<p>@claude{} /fix</p><details><summary>a</summary><p>b @/c</p></details>",
+    );
+    expect(result.request).toBe(text.slice("@claude ".length));
+    expect(result.quotedMentions).toEqual(["/c"]);
   });
 
   test.each([

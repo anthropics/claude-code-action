@@ -1143,15 +1143,27 @@ describe("formatTypedText", () => {
     ).toBe("@claude fix ![image](/tmp/github-images/a.png)");
   });
 
-  test("otherwise writes what the page shows, and says that tags are missing", () => {
-    const text = "@claude fix <!-- note --> List<string>";
+  test("otherwise writes what the page shows, and which tags are missing", () => {
     const result = formatTypedText(
-      text,
-      read("<p>@claude fix  List</p>"),
+      "@claude fix <!-- note --> List<string>",
+      { ...read("<p>@claude fix  List</p>"), droppedTags: ["List<string>"] },
       new Map(),
     );
     expect(result).toStartWith("@claude fix  List\n\n(GitHub doesn't display");
+    expect(result).toContain("`List<string>`");
     expect(result).not.toContain("note -->");
+  });
+
+  test("adds what a quote hides outside itself", () => {
+    const result = formatTypedText(
+      "> a\n> <!--\n\nb",
+      {
+        ...read("<blockquote><p>a</p></blockquote>"),
+        unquoted: { html: "<p>b</p>" },
+      },
+      new Map(),
+    );
+    expect(result).toMatch(/^> a\n\n\(A quote can hide .+\)\n\nb$/);
   });
 
   test("keeps the source of a diagram", () => {

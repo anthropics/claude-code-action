@@ -938,21 +938,24 @@ const DEFAULT_REQUEST = "Please follow the instructions above.";
 
 /**
  * Whether Claude Code could attach something for what follows an @. Most in quotes and code
- * are names of people, decorators or packages, and nothing here has such a name.
+ * are names of people, decorators or packages, and nothing in the checkout has such a name.
+ * What isn't plainly one of those counts as a file.
  */
 function canBeFile(mention: string): boolean {
-  // Outside this directory, or something other than a file
-  if (/^["/\\~.(]|^agent-|[:\\]|\.\./i.test(mention)) return true;
-  const toName = (name: string) => {
-    const composed = name.normalize("NFC");
-    return process.platform === "linux" ? composed : composed.toLowerCase();
-  };
-  const name = toName(mention);
+  // A command's arguments lose these.
+  const name = mention.replace(/["'\\]/g, "").toLowerCase();
+  const isName = /^[a-z0-9][!-~]*$/.test(name);
+  // Outside the checkout, or what isn't a file
+  const leadsOut =
+    /(?:^|\/)\.\.(?:\/|$)/.test(name) || /\.\..*\\|\\.*\.\./.test(mention);
+  if (!isName || leadsOut || /:.|^agent-/.test(name)) return true;
   return readdirSync(process.cwd()).some((entry) => {
-    if (!name.startsWith(toName(entry))) return false;
-    const rest = name.slice(toName(entry).length);
-    // A path or a line number, or what Claude Code leaves out after a name
-    return /^[^\p{L}\p{N}\p{M}_.()[\]~-]|^[^\p{L}\p{N}]*$/u.test(rest);
+    const start = entry.toLowerCase();
+    // Claude Code leaves out some of what follows a name, such as a comma.
+    return (
+      name.startsWith(start) &&
+      /^[_.()[\]~-]*(?![a-z0-9_.()[\]~-])/.test(name.slice(start.length))
+    );
   });
 }
 
@@ -979,23 +982,35 @@ export function extractUserRequestFromContext(
     ? isSameLogin(getCommentOrReviewAuthor(githubContext), githubContext?.actor)
     : isBodyFromActor(context, githubData);
 
+  // The workflow's own prompt can mention files. It is in the prompt already.
+  const files = [
+    ...(githubContext?.inputs?.prompt ?? "").matchAll(
+      /(?<=^|[\s\u3002\u3001\uFF1F\uFF01])@(?:"[^"\n]*"|[^\s@]\S*)/g,
+    ),
+  ].map(([mention]) => mention);
+  const defaultRequest = [
+    DEFAULT_REQUEST,
+    ...(files.length > 0
+      ? [`Files that they mention: ${files.join(" ")}`]
+      : []),
+  ].join("\n\n");
+
   if (isTypedByActor && typedText?.hasRequest) {
     const { request, quotedMentions } = typedText;
     const isRefused = !request || quotedMentions.some(canBeFile);
     if (!isRefused) return redactGitHubTokens(request);
     const reason = request
       ? "a quote, code or a link in it mentions a file with @"
-      : typedText.html === undefined
-        ? "GitHub couldn't render it"
-        : "GitHub's page doesn't show all of it as that person's own words";
+      : typedText.isShown
+        ? "it isn't clear where that person's request starts or ends"
+        : typedText.html === undefined
+          ? "GitHub couldn't render it"
+          : "GitHub's page doesn't show all of it as that person's own words";
     core.warning(
-      `The text after the trigger phrase isn't used as a command, and files mentioned in it aren't attached, because ${reason}. Claude still reads it. See docs/security.md in anthropics/claude-code-action.`,
+      `The text after the trigger phrase isn't used as a command, and files mentioned in it aren't attached, because ${reason}. Claude still reads what the page shows of it. See docs/security.md in anthropics/claude-code-action.`,
     );
-    return DEFAULT_REQUEST;
   }
-  // The workflow's own prompt can mention files.
-  const prompt = githubContext?.inputs?.prompt;
-  return prompt ? `${DEFAULT_REQUEST}\n\n${prompt}` : DEFAULT_REQUEST;
+  return defaultRequest;
 }
 
 export async function createPrompt(

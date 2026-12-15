@@ -1549,7 +1549,7 @@ describe("extractUserRequestFromContext", () => {
     const typed = { ...typedText, request: undefined };
     expect(extract("maintainer", "maintainer", { typed })).toBe(DEFAULT);
     expect(
-      extract("maintainer", "maintainer", { typed, prompt: "Review" }),
+      extract("maintainer", "maintainer", { typed, prompt: "Review it" }),
     ).toBe(DEFAULT);
   });
 
@@ -1558,10 +1558,22 @@ describe("extractUserRequestFromContext", () => {
       const typed = { ...typedText, quotedMentions: ["alice", mention] };
       return extract("maintainer", "maintainer", { typed });
     };
-    const outside = ["/etc/a", "~/a", "a/../../b", "../a", '"a b"', "a:b"];
+    const outside = [
+      "/etc/a",
+      "~/a",
+      "a/../../b",
+      "../a",
+      '"a b"',
+      "a:b",
+      "'/etc/a'",
+      "a。@/b",
+      "a/.''./.''./b",
+    ];
     for (const mention of [
       "LICENSE",
       "LICENSE,",
+      "LICENSEé",
+      "LICENSE.é",
       "src/a.ts",
       "src#L1",
       ...outside,
@@ -1582,7 +1594,7 @@ describe("extractUserRequestFromContext", () => {
 
   test("has the workflow's own prompt, and nothing that other people wrote", () => {
     const typed = { ...typedText, hasRequest: false, request: undefined };
-    const expected = `${DEFAULT}\n\nSee @docs/a.md`;
+    const expected = `${DEFAULT}\n\nFiles that they mention: @docs/a.md`;
     expect(
       extract("maintainer", "maintainer", { typed, prompt: "See @docs/a.md" }),
     ).toBe(expected);

@@ -12,7 +12,7 @@ import {
   stripInvisibleCharacters,
 } from "../utils/sanitizer";
 import { githubHtmlToText } from "../utils/html-to-text";
-import type { TypedText } from "../utils/typed-request";
+import { JOINER, type TypedText } from "../utils/typed-request";
 
 // Text for the prompt from what GitHub displays. Without GitHub's rendering,
 // the text is left out, because raw Markdown isn't what people see.
@@ -93,20 +93,37 @@ export function formatTypedText(
   const displayed = displayedText(text, typedText.html, imageUrlMap, {
     withDrawn: true,
   });
-  return /<[a-z]/i.test(text)
-    ? `${displayed}\n\n(GitHub doesn't display HTML comments, or text that reads as an HTML tag outside code, such as type parameters. Any in this text were left out.)`
-    : displayed;
+  const parts = [displayed];
+  if (typedText.unquoted) {
+    parts.push(
+      "(A quote can hide text that follows it. Without the lines that start with >, this text reads as follows.)",
+      displayedText(text, typedText.unquoted.html, imageUrlMap, {
+        withDrawn: true,
+      }),
+    );
+  }
+  if (typedText.droppedTags?.length) {
+    parts.push(
+      `(GitHub doesn't display text that reads as an HTML tag outside code. This person typed these, which are missing above: ${typedText.droppedTags.map((tag) => `\`${tag}\``).join(", ")})`,
+    );
+  }
+  return parts.join("\n\n");
 }
 
 // A file's name for the prompt. Git allows nearly any character in a name, so
 // this escapes the ones that a person wouldn't see, and the ones that could end
 // the name's line or section in the prompt.
 function formatPath(path: string): string {
-  return Array.from(path, (char) =>
-    /[\p{Cc}\p{Zl}\p{Zp}<>]/u.test(char) || !stripInvisibleCharacters(char)
-      ? `\\u{${char.codePointAt(0)!.toString(16)}}`
-      : char,
-  ).join("");
+  let index = 0;
+  return Array.from(path, (char) => {
+    JOINER.lastIndex = index;
+    const isJoiner = JOINER.test(path);
+    index += char.length;
+    const isEscaped =
+      /[\p{Cc}\p{Zl}\p{Zp}<>]/u.test(char) ||
+      (!isJoiner && !stripInvisibleCharacters(char));
+    return isEscaped ? `\\u{${char.codePointAt(0)!.toString(16)}}` : char;
+  }).join("");
 }
 
 export function formatComments(
