@@ -101,14 +101,16 @@ describe("action metadata", () => {
     const commands = readMetadata("action.yml")
       .replace(/\\\n\s*/g, "")
       .split("\n")
-      .filter((line) => line.includes("${GITHUB_ACTION_PATH}/src/"));
+      .filter((line) =>
+        /\$\{GITHUB_ACTION_PATH\}\/(base-action\/)?src\//.test(line),
+      );
 
-    expect(commands).toHaveLength(2);
+    expect(commands).toHaveLength(3);
     for (const command of commands) {
       expect(command).toContain(
         ' --no-env-file --config="${GITHUB_ACTION_PATH}/bunfig.toml"' +
           ' --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json"' +
-          " run ${GITHUB_ACTION_PATH}/src/entrypoints/",
+          " run ${GITHUB_ACTION_PATH}/",
       );
     }
   });

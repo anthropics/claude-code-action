@@ -189,12 +189,36 @@ runs:
         fi
         # Passes these on through a pipe, so that they are not in the environment of a
         # process that runs for the whole session. Not on Windows, where Bun can't take a
-        # pipe from Bash.
+        # pipe from Bash, or where a shell can't make the pipe or a wrapper for Bun closes it.
+        # The eval keeps such a shell from failing on the syntax.
         private_env=(ACTIONS_ID_TOKEN_REQUEST_TOKEN)
-        if [ "$RUNNER_OS" != "Windows" ]; then
-          exec 3< <(for name in "${private_env[@]}"; do printf '%s=%s\0' "$name" "${!name}"; done)
+        open_pipe='exec 3< <(for name in "${private_env[@]}"; do printf "%s=%s\0" "$name" "${!name}"; done)'
+        can_use_pipe() (
+          unset "${private_env[@]}"
+          private_env=()
+          eval "$open_pipe" || exit 1
+          [ -n "$INPUT_PATH_TO_BUN_EXECUTABLE" ] || exit 0
+          # In the action's directory, because Bun takes settings from the one it starts in
+          bun="$(type -P bun)"
+          [[ "$bun" = /* ]] || bun="$PWD/$bun"
+          cd "$GITHUB_ACTION_PATH" || exit 1
+          # Bun answers in two places, because a wrapper can hide one of them. The limit
+          # is for a wrapper that leaves a process behind, which keeps them open.
+          { ACTION_PRIVATE_ENV_FD=3 "$bun" run ${GITHUB_ACTION_PATH}/src/check-private-env.ts 4>&1 || true; } | {
+            while read -r -t 120 line; do
+              [ "$line" != pipe-works ] || exit 0
+            done
+            exit 1
+          }
+        )
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          :
+        elif can_use_pipe 2>/dev/null; then
+          eval "$open_pipe"
           unset "${private_env[@]}"
           export ACTION_PRIVATE_ENV_FD=3
+        else
+          echo "::warning::Bun can't read the pipe that the action opens for its secrets on this runner, so they are in the environment of the action's own process instead. A wrapper for Bun in path_to_bun_executable can cause this."
         fi
         # Bash reads this script as it runs, so exec also keeps it from running what a
         # session adds. When the run is cancelled, the runner signals only this step's
