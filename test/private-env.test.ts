@@ -6,7 +6,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -40,11 +39,7 @@ describe.skipIf(process.platform === "win32")("private environment", () => {
     useBun("");
   });
 
-  afterEach(() => {
-    const left = readdirSync(dir).join();
-    rmSync(dir, { recursive: true, force: true });
-    expect(left).not.toContain("claude-pipe-check");
-  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   const wrapped = { INPUT_PATH_TO_BUN_EXECUTABLE: "/opt/bun" };
 
@@ -83,7 +78,6 @@ describe.skipIf(process.platform === "win32")("private environment", () => {
           PATH: `${dir}:${process.env.PATH}`,
           GITHUB_ACTION_PATH: dirname(join(import.meta.dir, action)),
           RUNNER_OS: os,
-          RUNNER_TEMP: dir,
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: "the-secret=",
           ALL_INPUTS: `{\n"a": "${"x".repeat(100_000)}"}`,
           ...env,
@@ -119,6 +113,13 @@ describe.skipIf(process.platform === "win32")("private environment", () => {
       expect(readFileSync(join(dir, "log"), "utf8")).not.toContain(
         "the-secret",
       );
+    });
+
+    test(`${action} keeps it out with a wrapper that closes other files`, () => {
+      useBun("exec 4>&-");
+      const result = run(action, "Linux", wrapped);
+      expect(result.exposed).toBe(false);
+      expect(result.hasWarning).toBe(false);
     });
 
     test(`${action} runs nothing but Bun from the PATH`, () => {

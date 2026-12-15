@@ -199,14 +199,14 @@ runs:
           ACTION_PRIVATE_ENV_CHECK=pipe-works
           eval "$open_pipe" || exit 1
           [ -n "$INPUT_PATH_TO_BUN_EXECUTABLE" ] || exit 0
-          # Bun reports through a file that this script opens, because a wrapper can
-          # change what Bun prints or returns, or run it as another user. Apart from Bun,
-          # this doesn't depend on what is on the PATH.
-          result="${RUNNER_TEMP:?}/claude-pipe-check.$$.$RANDOM"
-          set -o noclobber
-          trap 'command -p rm -f "$result" || true' EXIT
-          ACTION_PRIVATE_ENV_FD=3 bun run ${GITHUB_ACTION_PATH}/src/check-private-env.ts 4>"$result" >/dev/null || true
-          [ "$(<"$result")" = pipe-works ]
+          # Bun answers in two places, because a wrapper can hide one of them. The limit
+          # is for a wrapper that leaves a process behind, which keeps them open.
+          { ACTION_PRIVATE_ENV_FD=3 bun run ${GITHUB_ACTION_PATH}/src/check-private-env.ts 4>&1 || true; } | {
+            while read -r -t 120 line; do
+              [ "$line" != pipe-works ] || exit 0
+            done
+            exit 1
+          }
         )
         if [ "$RUNNER_OS" = "Windows" ]; then
           :
