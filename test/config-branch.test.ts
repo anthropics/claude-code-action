@@ -353,6 +353,12 @@ test("run.ts restores every kind of config from the chosen branch", () => {
     "isOtherBranch ? keepHeadHistory() : undefined; restoredConfigPaths = restoreConfigFromBase( configBranch,",
   );
   expect(source).toContain("isUntrustedCheckout ? pinLfsConfig : undefined,");
+  expect(source.indexOf("    pinOldLfsConfig();")).toBeGreaterThan(
+    source.indexOf("unpinLfsConfig();"),
+  );
+  expect(source.indexOf("    pinOldLfsConfig();")).toBeLessThan(
+    source.indexOf("snapshotSessionFiles(() => {"),
+  );
   expect(source.indexOf("unpinLfsConfig();")).toBeLessThan(
     source.indexOf("await installPlugins("),
   );

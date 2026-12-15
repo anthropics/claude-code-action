@@ -28,7 +28,12 @@ import {
   resolve,
   sep,
 } from "path";
-import { trustedLfsSettings, recordLfsConfig } from "./lfs-config";
+import {
+  guardForOldLfs,
+  isOldLfs,
+  trustedLfsSettings,
+  recordLfsConfig,
+} from "./lfs-config";
 import { toRulePath } from "../../../base-action/src/rule-path";
 import {
   includedConfig,
@@ -67,6 +72,9 @@ const SESSION_STATE_FILES = [
   ".restored-paths",
   ".lfs-config",
 ];
+
+// Git LFS's settings for the session. A step in action.yml deletes these files.
+const LFS_SETTINGS_FILE = ".lfs-settings";
 
 const NO_IMPLICIT_BARE_REPOSITORY: [string, string] = [
   "safe.bareRepository",
@@ -232,17 +240,22 @@ export function tokenFileDenyRules(
 export function actionDenyRules(): string[] {
   const { GITHUB_ACTION_PATH } = process.env;
   if (!GITHUB_ACTION_PATH) return [];
-  const directories = namesOf(GITHUB_ACTION_PATH);
-  const isInWorkspace =
-    holdsWorkspace(GITHUB_ACTION_PATH) ||
-    directories.some((name) => isSameOrInside(name, process.cwd()));
-  return directories
+  const isInWorkspace = isActionInWorkspace();
+  return namesOf(GITHUB_ACTION_PATH)
     .map(toRulePath)
     .flatMap((path) =>
       isInWorkspace
         ? SESSION_STATE_FILES.map((name) => `Edit(${path}/scripts/${name})`)
-        : [`Edit(${path}/**)`],
+        : [`Edit(${path}/**)`, `Read(${path}/scripts/${LFS_SETTINGS_FILE}-*)`],
     );
+}
+
+function isActionInWorkspace(): boolean {
+  const path = process.env.GITHUB_ACTION_PATH!;
+  return (
+    holdsWorkspace(path) ||
+    namesOf(path).some((name) => isSameOrInside(name, process.cwd()))
+  );
 }
 
 function readSnapshot(file: TrackedFile): FileSnapshot {
@@ -484,6 +497,23 @@ export function pinLfsConfig(ref: string): void {
   addToEnvironment(lfsSettings);
 }
 
+/**
+ * Has an old Git LFS use the server it would use now for the whole session, where
+ * pinLfsConfig wasn't called. The credential helpers give it a token only with that.
+ */
+export function pinOldLfsConfig(): void {
+  if (!isOldLfs()) return;
+  const usesLfs =
+    gitOutput("grep", "-q", "filter=lfs", "--", "*.gitattributes") !== null;
+  if (usesLfs || gitOutput("ls-files", "--error-unmatch", ":/.gitmodules")) {
+    core.warning(
+      "Git LFS is older than 3.6.1, which has a security fix. During the session it can't sign in for submodules or other repositories, and on Windows git can't either. See docs/security.md in anthropics/claude-code-action, or update Git LFS.",
+    );
+  }
+  if (lfsSettings.length > 0) return;
+  lfsSettings = trustedLfsSettings().filter(([key]) => /url$/.test(key));
+}
+
 /** Takes what pinLfsConfig added out of the environment, which every repository reads. */
 export function unpinLfsConfig(): void {
   if (lfsSettings.length === 0) return;
@@ -628,26 +658,45 @@ function setInRepositoryConfig(settings: [string, string][]): void {
 
 /**
  * Sets what pinLfsConfig chose for the session, in a file that the repository's config
- * includes. A run that is killed leaves the config as it is, but the step in action.yml
- * that deletes the session's credentials deletes this too, so later jobs don't use it.
+ * includes. The file is in the action's directory, where a sandboxed command can't change
+ * it, unless the workspace has that. A run that is killed leaves the config as it is, but a
+ * step in action.yml deletes the file, so later jobs don't use it.
  */
 function setLfsConfigForSession(): () => void {
   if (lfsSettings.length === 0) return () => {};
-  const path = join(
-    process.env.RUNNER_TEMP || tmpdir(),
-    `${SESSION_TOKEN_FILE}-${randomUUID()}.config`,
-  );
-  try {
-    // tokenFileDenyRules covers it, since a URL that the workflow set can hold a password.
+  // actionDenyRules or tokenFileDenyRules covers them, since a URL that the workflow set
+  // can hold a password.
+  const paths = [
+    join(
+      process.env.RUNNER_TEMP || tmpdir(),
+      `${SESSION_TOKEN_FILE}-${randomUUID()}.config`,
+    ),
+  ];
+  const inAction = sessionFile(`${LFS_SETTINGS_FILE}-${randomUUID()}`);
+  if (inAction && !isActionInWorkspace()) paths.unshift(resolve(inAction));
+  const write = (path: string) => {
+    mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, toConfigText(lfsSettings), { mode: 0o600, flag: "wx" });
+    return path;
+  };
+  let written: string | undefined;
+  try {
+    try {
+      written = write(paths[0]!);
+    } catch (error) {
+      if (paths.length === 1) throw error;
+      written = write(paths[1]!);
+    }
     appendFileSync(
       resolveGitPath("config")!,
-      `\n${toConfigText([["include.path", path]])}`,
+      `\n${toConfigText([["include.path", written]])}`,
     );
   } catch (error) {
     core.warning(`Could not set Git LFS's config (${codeOf(error)})`);
   }
-  return () => rmSync(path, { force: true, recursive: true });
+  return () => {
+    if (written) rmSync(written, { force: true, recursive: true });
+  };
 }
 
 /**
@@ -810,7 +859,7 @@ function useCheckoutToken(
   writeFileSync(tokenFile, token, { mode: 0o600, flag: "wx" });
   // Git runs it through sh, which would strip Windows backslashes.
   const path = tokenFile.replaceAll("\\", "/").replaceAll("'", "'\\''");
-  const helper = `!f() { [ "$1" = get ] || return 0; t="$(cat '${path}' 2>/dev/null)"; t="\${t:-$GH_TOKEN}"; [ -z "$t" ] || printf "username=x-access-token\\npassword=%s\\n" "$t"; }; f`;
+  const helper = `!f() { ${guardForOldLfs(server)}[ "$1" = get ] || return 0; t="$(cat '${path}' 2>/dev/null)"; t="\${t:-$GH_TOKEN}"; [ -z "$t" ] || printf "username=x-access-token\\npassword=%s\\n" "$t"; }; f`;
   // The empty value is as in setHelper.
   const header = `\n[credential ${quoteForConfig(server)}]\n`;
   const section = `${header}\thelper =\n\thelper = ${quoteForConfig(helper)}\n`;
@@ -913,7 +962,8 @@ export function hideGitTokens(githubToken: string, server: string): () => void {
     // Not GH_TOKEN, which the settings input can change for the session.
     process.env.CLAUDE_ACTION_GIT_TOKEN = githubToken;
     const helper =
-      '!f() { t="${CLAUDE_ACTION_GIT_TOKEN:-$GH_TOKEN}"; [ "$1" != get ] || [ -z "$t" ] || echo "password=$t"; }; f';
+      `!f() { ${guardForOldLfs(url.origin)}` +
+      't="${CLAUDE_ACTION_GIT_TOKEN:-$GH_TOKEN}"; [ "$1" != get ] || [ -z "$t" ] || echo "password=$t"; }; f';
     // Only for URLs with this username, so that other repositories on the server keep
     // the credentials they have.
     const key = `credential.${url.origin.replace("//", `//${url.username}@`)}.helper`;
@@ -926,6 +976,17 @@ export function hideGitTokens(githubToken: string, server: string): () => void {
     // Submodules whose URL is relative to origin's need it too.
     if (!setHelper(["--global"], key, helper)) {
       core.warning("Could not give git the GitHub token for submodules");
+    }
+  }
+
+  // The one that replaceCheckoutCredentials sets gives GH_TOKEN.
+  const origin = `https://${new URL(server).host}`;
+  const key = `credential.${origin}.helper`;
+  const helper = gitOutput("config", "--local", key);
+  if (helper?.includes(".git-credential-gh-token")) {
+    const guarded = `!f() { ${guardForOldLfs(origin)}${helper.slice(1)} "$@"; }; f`;
+    if (gitOutput("config", "--local", key, guarded) === null) {
+      core.warning("Could not change git's credential helper for the session");
     }
   }
 

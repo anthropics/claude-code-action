@@ -48,6 +48,7 @@ import {
   isSameOrInside,
   mixHomeDenyRules,
   pinLfsConfig,
+  pinOldLfsConfig,
   pinRestoredPaths,
   prepareGitForSession,
   snapshotSessionFiles,
@@ -528,6 +529,7 @@ async function run() {
       process.env.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR = "1";
     }
 
+    pinOldLfsConfig();
     const sessionToken = githubToken;
     restoreSessionFiles = snapshotSessionFiles(() => {
       // First, because git may not find a bare repository after the other.
