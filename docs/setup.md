@@ -10,6 +10,8 @@
    - Or `CLAUDE_CODE_OAUTH_TOKEN` for OAuth token authentication (Pro and Max users can generate this by running `claude setup-token` locally)
 3. Copy the workflow file from [`examples/claude.yml`](../examples/claude.yml) into your repository's `.github/workflows/`
 
+> **Note (Dependabot PRs):** Workflows triggered by `pull_request` / `pull_request_target` on Dependabot PRs do not have access to standard repository Actions secrets. If you want Claude to review Dependabot PRs, also add the same secret(s) under **Settings → Secrets and variables → Dependabot**.
+
 > Don't want to store a static API key at all? See [Workload Identity Federation](#workload-identity-federation) below.
 
 ## Workload Identity Federation
