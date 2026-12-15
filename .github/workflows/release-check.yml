@@ -218,7 +218,14 @@ jobs:
       max-parallel: 1
       matrix:
         include:
+          - { os: macos-latest, version: main }
           - { os: windows-latest, version: main }
+          - { os: macos-latest, version: main, bun: wrapper }
+          - { os: macos-latest, version: main, bun: wrapper, stops: true }
+          - { os: ubuntu-latest, version: main }
+          - { os: ubuntu-latest, version: main, bun: shell }
+          - { os: ubuntu-latest, version: main, bun: wrapper }
+          - { os: ubuntu-latest, version: main, bun: wrapper, stops: true }
     defaults:
       run:
         shell: bash
