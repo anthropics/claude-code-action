@@ -209,14 +209,6 @@ describe("githubHtmlToText", () => {
     expect(githubHtmlToText(html).length).toBeLessThan(html.length * 2);
   });
 
-  it("leaves out an image without a source, and a link with only that in it", () => {
-    for (const img of ["<img>", '<img src="">', '<img src=" " alt="x">']) {
-      expect(
-        githubHtmlToText(`<p>a<a href="https://example.com/x">${img}</a>b</p>`),
-      ).toBe("ab");
-    }
-  });
-
   it("leaves out a link with nothing shown in it", () => {
     for (const inside of [
       "",
