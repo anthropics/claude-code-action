@@ -4,6 +4,7 @@ import { execFileSync } from "child_process";
 import {
   appendFileSync,
   chmodSync,
+  copyFileSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -12,6 +13,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -791,33 +793,79 @@ describe("session guard", () => {
       ])("doesn't run a Git LFS that PATH has %s", (_, entry) => {
         process.env.GITHUB_WORKSPACE = join(dir, "job");
         const ran = join(dir, "ran");
-        const script = `#!/bin/sh\ntouch '${ran}'\necho git-lfs/3.8.1\n`;
+        const script = `#!/bin/sh\n: > '${ran}'\necho git-lfs/3.8.1\n`;
         mkdirSync(join(dir, "job", "tools"), { recursive: true });
         mkdirSync("tools");
-        symlinkSync(join(process.cwd(), "tools"), join(dir, "link"));
-        mkdirSync(join(dir, "linked"));
-        symlinkSync(resolve("tools/git-lfs"), join(dir, "linked", "git-lfs"));
         for (const place of [".", "tools", join(dir, "job", "tools")]) {
           writeFileSync(join(place, "git-lfs"), script, { mode: 0o755 });
         }
+        symlinkSync(resolve("tools"), join(dir, "link"));
+        mkdirSync(join(dir, "linked"));
+        symlinkSync(resolve("tools/git-lfs"), join(dir, "linked", "git-lfs"));
         // Without one before it
-        const tools = join(dir, "bin");
-        mkdirSync(tools);
-        for (const name of ["sh", "git", "grep", "tr", "ps", "readlink"]) {
-          symlinkSync(Bun.which(name)!, join(tools, name));
-        }
-        for (const path of [`${tools}:${entry()}`, `${entry()}:${tools}`]) {
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        symlinkSync(Bun.which("git")!, join(bin, "git"));
+        for (const path of [`${bin}:${entry()}`, `${entry()}:${bin}`]) {
           process.env.PATH = path;
           expect(installedLfs()).toBe("old");
         }
         expect(existsSync(ran)).toBe(false);
       });
 
-      test("runs the one outside if PATH has none in the workspace", () => {
+      test.each([
+        ["git-lfs filter-process", "current"],
+        ["git lfs filter-process", "current"],
+        ["BIN/git-lfs filter-process", "current"],
+        ['"BIN/a b/git-lfs" filter-process', "current"],
+        ["'BIN/a b/git-lfs' filter-process", "current"],
+        ["BIN/old filter-process", "old"],
+        ["BIN/missing filter-process", "old"],
+        ["./git-lfs filter-process", "old"],
+        ["REPO/git-lfs filter-process", "old"],
+        ["env X=1 git-lfs filter-process", "old"],
+      ] as const)("takes git's config into account (%s)", (text, expected) => {
+        installLfs("3.4.1");
+        const bin = join(dir, "bin");
+        copyFileSync(join(bin, "git-lfs"), join(bin, "old"));
         installLfs("3.8.1");
-        mkdirSync("tools/git-lfs", { recursive: true });
-        process.env.PATH = `${resolve("tools")}:${process.env.PATH}`;
+        mkdirSync(join(bin, "a b"));
+        copyFileSync(join(bin, "git-lfs"), join(bin, "a b", "git-lfs"));
+        copyFileSync(join(bin, "git-lfs"), "git-lfs");
+        const command = text.replace("BIN", bin).replace("REPO", process.cwd());
+        for (const key of ["filter.lfs.process", "filter.lfs.smudge"]) {
+          git("config", key, command);
+          expect(installedLfs()).toBe(expected);
+          git("config", "--unset", key);
+        }
+      });
+
+      test("finds an old Git LFS behind a current one", () => {
+        installLfs("3.4.1");
+        renameSync(join(dir, "bin"), join(dir, "old"));
+        installLfs("3.8.1");
         expect(installedLfs()).toBe("current");
+        process.env.GITHUB_WORKSPACE = "/missing";
+        expect(installedLfs()).toBe("current");
+        process.env.PATH = `${process.env.PATH}:${join(dir, "old")}`;
+        expect(installedLfs()).toBe("old");
+      });
+
+      test.each([
+        ["2.13.3", "old"],
+        ["3.6.0", "old"],
+        ["3.6.1", "current"],
+        ["3.10.0", "current"],
+        ["4.0.0", "current"],
+        ["x", "old"],
+      ] as const)("tells whether Git LFS %s is %s", (version, expected) => {
+        installLfs(version);
+        // Entries that can't be used don't matter, nor does a directory with that name.
+        mkdirSync("tools/git-lfs", { recursive: true });
+        writeFileSync("file", "");
+        const others = [resolve("tools"), resolve("file", "bin"), "/missing"];
+        process.env.PATH = [...others, process.env.PATH].join(":");
+        expect(installedLfs()).toBe(expected);
       });
 
       test("leaves out other values with a line break", () => {
@@ -1205,9 +1253,8 @@ describe("session guard", () => {
     test.each(["2.13.3", "3.4.1", "3.6.0", "unknown"])(
       "gives Git LFS %s nothing unless git's config has it use the token's server",
       (version) => {
-        hideGitTokens("the-token", "https://example.com:8443");
-        // It can also be installed during the session.
         installLfs(version);
+        hideGitTokens("the-token", "https://example.com:8443");
         expect(askAsLfs).toThrow();
         writeFileSync(".lfsconfig", `[lfs]\n\turl = ${SERVER}\n`);
         expect(askAsLfs).toThrow();
@@ -1261,11 +1308,10 @@ describe("session guard", () => {
       const key = "credential.https://example.com:8443.helper";
       git("config", key, `!'${script}'`);
       process.env.GH_TOKEN = "the-token";
+      installLfs("3.4.1");
       const restore = snapshotSessionFiles(() =>
         hideGitTokens("the-token", "https://example.com:8443"),
       );
-      expect(askAsLfs()).toContain(TOKEN);
-      installLfs("3.4.1");
       expect(askAsLfs).toThrow();
       git("config", "lfs.url", SERVER);
       git("config", "lfs.pushurl", SERVER);
@@ -1273,24 +1319,6 @@ describe("session guard", () => {
       restore();
       expect(git("config", key).trim()).toBe(`!'${script}'`);
       expect(askAsLfs()).toContain(TOKEN);
-    });
-
-    test("knows an old Git LFS that only git's config names", () => {
-      hideGitTokens("the-token", "https://example.com:8443");
-      const program = join(dir, "git lfs");
-      const script = "#!/bin/sh\necho 'git-lfs/3.4.1 (GitHub; linux)'\n";
-      writeFileSync(program, script, { mode: 0o755 });
-      for (const [command, isCurrent] of [
-        [`'${program}' filter-process`, false],
-        [`env X=1 '${program}' filter-process`, false],
-        ["missing filter-process", false],
-        ["git lfs filter-process", true],
-        ["git-lfs filter-process", true],
-      ] as const) {
-        git("config", "filter.lfs.process", command);
-        if (isCurrent) expect(askAsLfs()).toContain(TOKEN);
-        else expect(askAsLfs).toThrow();
-      }
     });
 
     test("pins the server for an old Git LFS that the session installs", () => {
@@ -1308,14 +1336,18 @@ describe("session guard", () => {
       );
       process.env.PATH = tools;
       pinOldLfsConfig();
-      process.env.PATH = path;
       hideGitTokens("the-token", "https://example.com:8443");
+      process.env.PATH = path;
       const restore = snapshotSessionFiles(() =>
         prepareGitForSession({ hooks: true }),
       );
       installLfs("3.4.1");
       try {
         expect(askAsLfs()).toContain(TOKEN);
+        git("init", "-q", "other");
+        process.chdir("other");
+        expect(askAsLfs).toThrow();
+        process.chdir("..");
       } finally {
         restore();
         clearSessionState();
@@ -1324,6 +1356,15 @@ describe("session guard", () => {
 
     test("gives git itself the token beside an old Git LFS", async () => {
       installLfs("3.4.1");
+      const program = Bun.which("git")!;
+      // Programs in the workspace aren't used to find out who asks.
+      mkdirSync("tools");
+      for (const name of ["grep", "tr", "ps", "git-lfs"]) {
+        writeFileSync(join("tools", name), "#!/bin/sh\nexit 1\n", {
+          mode: 0o755,
+        });
+      }
+      process.env.PATH = `${resolve("tools")}:${process.env.PATH}`;
       const logins: string[] = [];
       const forge = Bun.serve({
         port: 0,
@@ -1342,7 +1383,7 @@ describe("session guard", () => {
         const url = `http://x-access-token:the-token@localhost:${forge.port}/o/r.git`;
         git("remote", "set-url", "origin", url);
         hideGitTokens("the-token", `http://localhost:${forge.port}`);
-        await Bun.spawn(["git", "ls-remote", "origin"], {
+        await Bun.spawn([program, "ls-remote", "origin"], {
           stdout: "ignore",
           stderr: "ignore",
           env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },

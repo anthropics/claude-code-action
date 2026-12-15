@@ -1,6 +1,21 @@
-import { execFileSync, spawnSync } from "child_process";
-import { lstatSync, readFileSync } from "fs";
-import { join } from "path";
+import { execFileSync } from "child_process";
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "fs";
+import {
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "path";
 
 // What Git LFS would read before the session. Only a digest is kept, because a link could
 // lead to a file that Claude can't read.
@@ -47,76 +62,125 @@ export function recordLfsConfig(): string {
   return before;
 }
 
+const namesOf = (path: string): string[] => {
+  try {
+    return [resolve(path), realpathSync(path)];
+  } catch {
+    return [resolve(path)];
+  }
+};
+
+/** Whether a path is in the workspace, by its name or by where links lead. */
+function isInWorkspace(path: string): boolean {
+  const { GITHUB_WORKSPACE } = process.env;
+  const roots = [process.cwd(), GITHUB_WORKSPACE || process.cwd()];
+  return roots.flatMap(namesOf).some((root) =>
+    namesOf(path).some((name) => {
+      const inRoot = relative(root, name);
+      return inRoot.split(sep)[0] !== ".." && !isAbsolute(inRoot);
+    }),
+  );
+}
+
+function isCurrentLfs(path: string): boolean {
+  try {
+    const version = execFileSync(path, ["version"], {
+      // A version manager could take which program to run from the working directory.
+      cwd: dirname(path),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const [, major = 0, minor = 0, patch = 0] =
+      /^git-lfs\/(\d+)\.(\d+)\.(\d+)/.exec(version)?.map(Number) ?? [];
+    return (
+      major > 3 || (major === 3 && (minor > 6 || (minor === 6 && patch > 0)))
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Which Git LFS is installed. "old" is before 3.6.1. Those pass line breaks in a server's
- * URL on to git, which can make it ask for another server's credentials.
+ * URL on to git, which can make it ask for another server's credentials. Counted as old are
+ * also one whose version can't be told and, because a pull request can supply the file and
+ * this would run it, one in the workspace or with a relative name. If there are several, all
+ * have to be current, also the one that git's config names.
  */
 export function installedLfs(): "none" | "old" | "current" {
-  const script = `${checkLfs()}; check_lfs; [ -z "$any" ] || exit $old`;
-  const { status } = spawnSync("sh", ["-c", `${script}; exit 2`], {
-    stdio: "ignore",
-  });
-  return status === 1 ? "old" : status === 0 ? "current" : "none";
+  const read = (...args: string[]): string => {
+    try {
+      return git(args).toString().trim();
+    } catch {
+      return "";
+    }
+  };
+  const isUsable = (path: string): boolean => {
+    try {
+      accessSync(path, constants.X_OK);
+      return statSync(path).isFile();
+    } catch {
+      return false;
+    }
+  };
+
+  const found = new Set<string>();
+  for (const key of ["filter.lfs.process", "filter.lfs.smudge"]) {
+    const command = read("config", key);
+    if (!command || /^git[- ]lfs\s/.test(command)) continue;
+    const parts = /^(?:"([^"$`\\]+)"|'([^']+)'|([^\s"'$`\\~]+))\s/.exec(
+      command,
+    );
+    const program = parts?.slice(1).find(Boolean);
+    if (!program || !isAbsolute(program) || !isUsable(program)) return "old";
+    found.add(program);
+  }
+  const name = process.platform === "win32" ? "git-lfs.exe" : "git-lfs";
+  // Git looks in its own directory first.
+  const path = `${read("--exec-path")}${delimiter}${process.env.PATH ?? ""}`;
+  for (const directory of path.split(delimiter)) {
+    // join would drop the "." of a relative name
+    const program = `${directory || "."}${sep}${name}`;
+    if (isUsable(program)) found.add(program);
+  }
+
+  const programs = [...found];
+  if (programs.length === 0) return "none";
+  const isSafe = (program: string) =>
+    isAbsolute(program) && !isInWorkspace(program);
+  return programs.every(isSafe) && programs.every(isCurrentLfs)
+    ? "current"
+    : "old";
 }
 
-const quoteForShell = (text: string): string =>
-  `'${text.replaceAll("\\", "/").replaceAll("'", "'\\''")}'`;
-
 /**
- * Defines check_lfs in sh. Git can find another Git LFS than PATH, and its config can name
- * a third, so this checks them all. One whose version can't be told counts as old. So does
- * one that PATH has in the workspace, by a relative name or as a link into the workspace: a
- * pull request can supply that file, so this doesn't run it.
- */
-function checkLfs(): string {
-  const { GITHUB_WORKSPACE } = process.env;
-  const workspaces = [process.cwd(), GITHUB_WORKSPACE || process.cwd()].map(
-    quoteForShell,
-  );
-  return [
-    'real() { (cd "$1" 2>/dev/null && pwd -P) || printf "%s\\n" "$1"; };',
-    'in_workspace() { case "$1/" in "$a"/*|"$b"/*) ;; *) return 1 ;; esac; };',
-    "check_lfs() { any=; old=0; safe=;",
-    `a="$(real ${workspaces[0]})"; b="$(real ${workspaces[1]})";`,
-    'dirs="$PATH"; case "$dirs" in *:) dirs="$dirs." ;; esac; set -f; IFS=:;',
-    'for d in $dirs; do case "$d" in /*) ;; *) d="$a/$d" ;; esac; r="$(real "$d")";',
-    'f="$r/git-lfs"; l="$r"; [ ! -L "$f" ] || l="$(readlink -f "$f" 2>/dev/null || echo "$a")";',
-    'if in_workspace "$r" || in_workspace "$l";',
-    'then [ ! -f "$f" ] || [ ! -x "$f" ] || { any=1; old=1; };',
-    'else safe="$safe${safe:+:}$r"; fi; done; unset IFS; set +f; safe="${safe:-/nonexistent}";',
-    'p="$(git config filter.lfs.process)"; p="${p%%filter-process*}"; [ -n "$p" ] || {',
-    'p="$(git config filter.lfs.smudge)"; p="${p%%smudge *}"; };',
-    '[ -z "$p" ] || { p="$(PATH="$safe"; eval "$p version" 2>/dev/null)"; p="${p:-unknown}"; };',
-    'for v in "$(PATH="$safe"; git lfs version 2>/dev/null)"',
-    '"$(PATH="$safe"; git-lfs version 2>/dev/null)" "$p"; do',
-    '[ -z "$v" ] || any=1; case "$v" in',
-    "git-lfs/[0-2].*|git-lfs/3.[0-5].*|git-lfs/3.6.0*) old=1 ;;",
-    "''|git-lfs/[0-9]*) ;; *) old=1 ;; esac; done; }",
-  ].join(" ");
-}
-
-/**
- * The start of a credential helper for `server`, in sh, that ends it without an answer if
- * an old Git LFS could be asking, unless git's config says that it uses that server. Other
- * servers can make such a version ask for a token that isn't for them, see installedLfs, and a
- * .lfsconfig can name any server. Git LFS asks with `git credential`, as other programs do,
- * and git itself runs the helper from another process. Where the system doesn't tell which
- * process it is, this takes it for Git LFS.
+ * The start of a credential helper for `server`, in sh, unless the installed Git LFS is
+ * current. It ends the helper without an answer if an old Git LFS could be asking, unless
+ * git's config says that it uses that server. Other servers can make such a version ask for a
+ * token that isn't for them, see installedLfs, and a .lfsconfig can name any server. Git LFS
+ * asks with `git credential`, as other programs do, and git itself runs the helper from
+ * another process. Where the system doesn't tell which process it is, this takes it for Git
+ * LFS.
  */
 export function guardForOldLfs(server: string): string {
+  const installed = installedLfs();
+  // The session can install an old one. Elsewhere, this could stop git itself, see is_git.
+  const canBeOld = installed === "none" && process.platform === "linux";
+  if (installed !== "old" && !canBeOld) return "";
   const { protocol, host } = new URL(server);
   const escaped = host.replace(/[^a-z0-9:-]/g, "[$&]");
   return [
-    "is_for_lfs() { for k in lfs.url lfs.pushurl; do git config $k | tr A-Z a-z |",
+    // Not the ones in the workspace, if PATH has that. Git puts its own directory first.
+    'match() { PATH="/usr/bin:/bin:$PATH" grep -Eq "$1"; };',
+    "is_for_lfs() { for k in lfs.url lfs.pushurl; do git config $k |",
+    'PATH="/usr/bin:/bin:$PATH" tr A-Z a-z |',
     // Only a repository's, because another page there could lead to another server
-    `grep -Eq '^${protocol}//([a-z0-9._-]*@)?${escaped}/[^/?#]+/[^/?#]+/info/lfs/?$' ||`,
+    `match '^${protocol}//([a-z0-9._-]*@)?${escaped}/[^/?#]+/[^/?#]+/info/lfs/?$' ||`,
     "return 1; done; };",
-    "is_git() { { tr '\\0' '\\n' </proc/$PPID/cmdline ||",
-    "ps -ww -o args= -p $PPID | tr ' ' '\\n'; } 2>/dev/null |",
-    "grep -Eq '^(.*/)?(git-)?remote-https?$'; };",
-    `${checkLfs()};`,
-    'if [ "$1" = get ] && ! is_for_lfs && ! is_git; then check_lfs;',
-    "[ $old = 0 ] || exit 0; fi; ",
+    "is_git() { (PATH=\"/usr/bin:/bin:$PATH\"; tr '\\0' '\\n' </proc/$PPID/cmdline ||",
+    "ps -ww -o args= -p $PPID | tr ' ' '\\n') 2>/dev/null |",
+    "match '^(.*/)?(git-)?remote-https?$'; };",
+    '[ "$1" != get ] || is_for_lfs || is_git || exit 0; ',
   ].join(" ");
 }
 

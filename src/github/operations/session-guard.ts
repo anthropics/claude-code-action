@@ -518,7 +518,7 @@ export function pinOldLfsConfig(): void {
     usesLfs || gitOutput("ls-files", "--error-unmatch", ":/.gitmodules");
   if (installed === "old" && isAffected) {
     core.warning(
-      "Git LFS is older than 3.6.1, which has a security fix, or PATH has it in the workspace, where this can't check its version. During the session it can't sign in for submodules or other repositories, and on Windows git can't either. See docs/security.md in anthropics/claude-code-action, or install a newer Git LFS outside the workspace.",
+      "Git LFS is older than 3.6.1, which has a security fix, or PATH or git's config has one in the workspace, where this can't check its version. During the session it can't sign in for submodules or other repositories, and on Windows git can't either. See docs/security.md in anthropics/claude-code-action, or install a newer Git LFS outside the workspace before this action.",
     );
   }
   if (lfsSettings.length > 0) return;
