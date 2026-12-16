@@ -285,13 +285,7 @@ export function githubHtmlToText(
         frames.push({ tag, text: "" });
         end(() => {
           inPre--;
-          // A carriage return shows as nothing and is no longer trimmed off
-          // inside a quote, so it is dropped with the line ending it came on.
-          const code = frames
-            .pop()!
-            .text.replace(/\r\n/g, "\n")
-            .replace(/\n?$/, "\n");
-          write(fenced(code, lang));
+          write(fenced(frames.pop()!.text.replace(/\n?$/, "\n"), lang));
         });
         return;
       }

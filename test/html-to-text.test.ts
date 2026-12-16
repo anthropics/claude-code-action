@@ -199,6 +199,18 @@ describe("githubHtmlToText", () => {
     ).toBe("> ```\n> a\n> \n> b\n> ```\n>\n> after");
   });
 
+  it("keeps a carriage return in a code block, quoted or not", () => {
+    // A diff that only changes the line endings reads as no change without it.
+    expect(
+      githubHtmlToText('<pre lang="diff"><code>-line\r\n+line\n</code></pre>'),
+    ).toBe("```diff\n-line\r\n+line\n```");
+    expect(
+      githubHtmlToText(
+        "<blockquote><pre><code>a\r\n</code></pre></blockquote><p>t   </p>",
+      ),
+    ).toBe("> ```\n> a\r\n> ```\n\nt");
+  });
+
   it("a quoted line that only looks like a fence protects nothing", () => {
     expect(
       githubHtmlToText(
