@@ -182,6 +182,43 @@ describe("refuseGitProgramsInCheckout", () => {
     expect(refuseGitProgramsInCheckout).toThrow(`(${key})`);
   });
 
+  test.each([
+    ["/usr/bin/timeout", "30 ./scripts/filter", true],
+    ["/usr/bin/timeout", "30 scripts/filter", true],
+    ["/opt/agent", "; ./scripts/filter", true],
+    ["/opt/agent", "--stdio /srv/lfs", false],
+    ["/usr/bin/python3", "/opt/agent.py", false],
+    ["", "--stdio ./scripts", false],
+  ])("checks %s with the arguments %j", (path, args, isRefused) => {
+    git("config", "--global", "lfs.customtransfer.x.path", path);
+    git("config", "lfs.customtransfer.X.args", args);
+    const run = expect(refuseGitProgramsInCheckout);
+    if (isRefused)
+      run.toThrow("(lfs.customtransfer.x.path with lfs.customtransfer.X.args)");
+    else run.not.toThrow();
+  });
+
+  test.each([
+    ["lfs.extension.x.clean", "~/bin/filter %f"],
+    ["lfs.extension.x.smudge", '"$RUNNER_TEMP"/filter'],
+    ["lfs.customtransfer.x.path", "$RUNNER_TEMP/filter"],
+    ["lfs.customtransfer.x.path", "cat ./scripts/filter"],
+  ])("refuses %s as %j, which Git LFS doesn't expand", (key, value) => {
+    git("config", key, value);
+    expect(refuseGitProgramsInCheckout).toThrow(`(${key})`);
+  });
+
+  test("allows Git LFS's programs outside the checkout", () => {
+    git("config", "lfs.extension.x.clean", "/opt/filter.sh %f");
+    git("config", "lfs.customtransfer.x.path", "/opt/agent");
+    expect(refuseGitProgramsInCheckout).not.toThrow();
+  });
+
+  test("checks Git LFS's settings in any case", () => {
+    git("config", "lfs.Extension.x.clean", "./scripts/filter");
+    expect(refuseGitProgramsInCheckout).toThrow("(lfs.Extension.x.clean)");
+  });
+
   test("leaves settings alone that .gitattributes can't choose", () => {
     git("config", "alias.x", "!./scripts/filter");
     git("config", "filter.x.required", "true");

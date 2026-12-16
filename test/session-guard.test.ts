@@ -16,7 +16,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "fs";
-import { tmpdir } from "os";
+import { tmpdir, userInfo } from "os";
 import { join, resolve } from "path";
 import {
   actionDenyRules,
@@ -609,6 +609,22 @@ describe("session guard", () => {
     files.forEach((file) => writeFileSync(file, "[a]\n\tb = c\n"));
     restore();
     expect(files.filter((file) => existsSync(file))).toEqual([]);
+  });
+
+  test("finds a file that is included from a named user's home directory", () => {
+    // Bun's userInfo goes by USER for the name.
+    const user = execFileSync("id", ["-un"], { encoding: "utf8" }).trim();
+    const name = `.session-guard-${process.pid}.cfg`;
+    git("config", "include.path", `~${user}/${name}`);
+    const restore = snapshotSessionFiles();
+    const file = join(userInfo().homedir, name);
+    try {
+      writeFileSync(file, "[a]\n\tb = c\n");
+      restore();
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      rmSync(file, { force: true });
+    }
   });
 
   test("leaves a file alone when it was not regular before", () => {

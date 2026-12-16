@@ -60,8 +60,14 @@ export const listGitConfig = (env?: Env): ConfigEntry[] =>
   // Git names the repository's own config relative to this directory.
   listConfig(["--includes"], revParse("--show-toplevel") ?? process.cwd(), env);
 
-const expandHome = (path: string): string =>
-  path.replace(/^~(?=\/|$)/, () => process.env.HOME || homedir());
+/** As git expands a path in its config, such as ~/a or ~user/a. */
+const expandPath = (path: string): string =>
+  /^[~%]/.test(path)
+    ? (runGit(["-c", `x.path=${path}`, "config", "--type=path", "x.path"])
+        // It ends the output with a line break.
+        ?.slice(0, -1) ??
+      path.replace(/^~(?=\/|$)/, () => process.env.HOME || homedir()))
+    : path;
 
 /**
  * The files that git's config includes, whether or not they exist, hold a setting or
@@ -76,7 +82,7 @@ function includedConfig(entries: ConfigEntry[]): {
   const follow = (from: ConfigEntry[]) => {
     for (const { file, key, value } of from) {
       if (!value || !/^include(if\..*)?\.path$/s.test(key)) continue;
-      const path = resolve(file ? dirname(file) : ".", expandHome(value));
+      const path = resolve(file ? dirname(file) : ".", expandPath(value));
       if (files.has(path)) continue;
       files.add(path);
       const included = listConfig(["--file", path], process.cwd());
@@ -92,9 +98,9 @@ export const includedConfigFiles = (entries: ConfigEntry[]): string[] =>
   includedConfig(entries).files;
 
 // The programs that a .gitattributes can have git run on any file, and those that git
-// runs by itself with core.hooksPath turned off.
+// runs by itself with core.hooksPath turned off. Git LFS ignores the case of its settings.
 const PROGRAM =
-  /^(filter\..*\.(clean|process|smudge)|diff\.external|diff\..*\.(command|textconv)|hook\..*\.command|lfs\.extension\..*\.(clean|smudge)|lfs\.customtransfer\..*\.path|merge\..*\.driver)$/s;
+  /^(filter\..*\.(clean|process|smudge)|diff\.external|diff\..*\.(command|textconv)|hook\..*\.command|lfs\.extension\..*\.(clean|smudge)|lfs\.customtransfer\..*\.path|merge\..*\.driver)$/is;
 
 // These run nothing from the directory they are in, which is the repository's root, for
 // any arguments. Git for Windows sets astextplain itself.
@@ -269,6 +275,14 @@ function isSafe(command: string, locate: Locate): boolean {
 }
 
 /**
+ * Whether the shell would run the same program as Git LFS, which doesn't expand its own
+ * settings: to it, ~/a is a file in the checkout. It takes all of a path as one name.
+ */
+const isSameWithoutShell = ({ key, value }: ConfigEntry): boolean =>
+  !/^lfs\./i.test(key) ||
+  !(/\.path$/i.test(key) ? /[\s~$"'|]/ : /[~$"'|]/).test(value);
+
+/**
  * For a pull request whose author doesn't have write access, both before its head is
  * checked out and after: throws if git's config could have git run programs from the
  * checkout, which the pull request could replace. A checkout alone runs the filters that
@@ -319,15 +333,35 @@ export function refuseGitProgramsInCheckout(): void {
   const lastValues = (entries: ConfigEntry[]): ConfigEntry[] => [
     ...new Map(entries.map((entry) => [entry.key, entry])).values(),
   ];
-  const programs = [
+  const settings = [
     ...views.flatMap(lastValues),
     ...included.entries.filter(({ file }) => !activeFiles.has(file ?? "")),
-  ].filter(({ key }) => PROGRAM.test(key));
+  ];
+  const ownPrograms = settings.filter(({ key }) => PROGRAM.test(key));
+  const programs = ownPrograms.flatMap(({ key, value }): ConfigEntry[] => {
+    // Git LFS has the shell run a custom transfer's path with its args.
+    const argsKey = key.replace(/\.path$/i, ".args").toLowerCase();
+    const args = settings.filter(
+      (setting) =>
+        value !== "" &&
+        argsKey !== key.toLowerCase() &&
+        setting.key.toLowerCase() === argsKey,
+    );
+    return args.length === 0
+      ? [{ key, value }]
+      : args.map((arg) => ({
+          key: `${key} with ${arg.key}`,
+          value: `${value} ${arg.value}`,
+        }));
+  });
   // It's the same as diff.external.
   const key = "GIT_EXTERNAL_DIFF";
   programs.push({ key, value: process.env[key] ?? "" });
   const unsafe = new Set(
-    programs.flatMap(({ key, value }) => (isSafe(value, locate) ? [] : [key])),
+    [
+      ...ownPrograms.filter((entry) => !isSameWithoutShell(entry)),
+      ...programs.filter(({ value }) => !isSafe(value, locate)),
+    ].map(({ key }) => key),
   );
   if (unsafe.size > 0) {
     throw new Error(
