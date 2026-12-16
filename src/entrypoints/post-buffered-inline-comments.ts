@@ -4,7 +4,7 @@
  * only the real ones. Calls with confirmed=false are never posted.
  *
  * If the Anthropic API is unavailable (Bedrock/Vertex users without a direct
- * key), falls back to posting everything with confirmed !== false. This
+ * key, or ANTHROPIC_BASE_URL is set to another server), falls back to posting everything with confirmed !== false. This
  * preserves backward compatibility — before this change, all unconfirmed
  * calls posted immediately.
  */
@@ -45,12 +45,39 @@ For each numbered comment body below, respond with ONLY a JSON array of booleans
 Comments:
 `;
 
+/** Whether the session's requests go somewhere else, such as to a gateway. */
+function usesOtherBaseUrl(): boolean {
+  const isOther = (url: unknown) =>
+    typeof url === "string" &&
+    !!url.trim() &&
+    !/^https:\/\/api\.anthropic\.com\/*$/i.test(url.trim());
+  if (isOther(process.env.ANTHROPIC_BASE_URL)) return true;
+
+  const settings = process.env.INPUT_SETTINGS?.trim();
+  if (!settings) return false;
+  try {
+    const json = settings.startsWith("{")
+      ? settings
+      : readFileSync(settings, "utf8");
+    return isOther(JSON.parse(json)?.env?.ANTHROPIC_BASE_URL);
+  } catch {
+    return true; // It can't be ruled out
+  }
+}
+
 async function classifyComments(bodies: string[]): Promise<boolean[] | null> {
   // Not from the environment, where it can be a key for another ANTHROPIC_BASE_URL.
   const apiKey = getActionInput("anthropic_api_key");
   if (!apiKey) {
     console.log(
       "anthropic_api_key not set — skipping classification, posting all unconfirmed comments",
+    );
+    return null;
+  }
+
+  if (usesOtherBaseUrl()) {
+    console.log(
+      "ANTHROPIC_BASE_URL is set, and the key may be for it — skipping classification, posting all unconfirmed comments",
     );
     return null;
   }
