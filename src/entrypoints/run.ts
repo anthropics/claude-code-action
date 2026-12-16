@@ -6,6 +6,7 @@
  * into a single TypeScript orchestrator.
  */
 
+import "./start-directory"; // first
 import * as core from "@actions/core";
 import { delimiter, dirname, resolve } from "path";
 import { spawn } from "child_process";
