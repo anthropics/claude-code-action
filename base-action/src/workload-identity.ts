@@ -143,9 +143,11 @@ export async function setupWorkloadIdentity(): Promise<
   );
   const tokenFile = join(tokenDir, "identity-token");
 
+  let isStopped = false;
   const writeIdentityToken = async () => {
     const identityToken = await fetchIdentityToken(audience);
     core.setSecret(identityToken);
+    if (isStopped) return;
     mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
     writeFileSync(tokenFile, identityToken, { mode: 0o600 });
   };
@@ -186,6 +188,7 @@ export async function setupWorkloadIdentity(): Promise<
   return {
     tokenFile,
     stop: () => {
+      isStopped = true;
       clearInterval(refreshInterval);
       // RUNNER_TEMP is per-job, not per-step: remove the identity token, the
       // profile, and the cached exchanged credential so they don't outlive

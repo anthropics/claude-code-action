@@ -2,6 +2,7 @@
 
 import { describe, test, expect, beforeAll } from "bun:test";
 import {
+  extractUserRequestFromContext,
   generatePrompt,
   getEventTypeAndContext,
   buildAllowedToolsString,
@@ -20,6 +21,7 @@ describe("generatePrompt", () => {
     contextData: {
       title: "Test PR",
       body: "This is a test PR",
+      bodyHTML: "<p>This is a test PR</p>",
       author: { login: "testuser" },
       state: "OPEN",
       labels: { nodes: [] },
@@ -62,6 +64,7 @@ describe("generatePrompt", () => {
             id: "comment1",
             databaseId: "123456",
             body: "First comment",
+            bodyHTML: "<p>First comment</p>",
             author: { login: "user1" },
             createdAt: "2023-01-01T01:00:00Z",
           },
@@ -73,6 +76,7 @@ describe("generatePrompt", () => {
             id: "review1",
             author: { login: "reviewer1" },
             body: "LGTM",
+            bodyHTML: "<p>LGTM</p>",
             state: "APPROVED",
             submittedAt: "2023-01-01T02:00:00Z",
             comments: {
@@ -87,6 +91,7 @@ describe("generatePrompt", () => {
         id: "comment1",
         databaseId: "123456",
         body: "First comment",
+        bodyHTML: "<p>First comment</p>",
         author: { login: "user1" },
         createdAt: "2023-01-01T01:00:00Z",
       },
@@ -94,6 +99,7 @@ describe("generatePrompt", () => {
         id: "comment2",
         databaseId: "123457",
         body: "@claude help me",
+        bodyHTML: "<p>@claude help me</p>",
         author: { login: "user2" },
         createdAt: "2023-01-01T01:30:00Z",
       },
@@ -115,6 +121,7 @@ describe("generatePrompt", () => {
           databaseId: "400001",
           author: { login: "reviewer1" },
           body: "LGTM",
+          bodyHTML: "<p>LGTM</p>",
           state: "APPROVED",
           submittedAt: "2023-01-01T02:00:00Z",
           comments: {
@@ -125,6 +132,96 @@ describe("generatePrompt", () => {
     },
     imageUrlMap: new Map<string, string>(),
   };
+
+  test.each([
+    ["default", "false"],
+    ["simple", "true"],
+  ])(
+    "keeps the trigger comment as typed in the %s prompt",
+    async (_name, simple) => {
+      const previous = process.env.USE_SIMPLE_PROMPT;
+      process.env.USE_SIMPLE_PROMPT = simple;
+      try {
+        const prompt = await generatePrompt(
+          {
+            repository: "owner/repo",
+            claudeCommentId: "12345",
+            triggerPhrase: "@claude",
+            eventData: {
+              eventName: "issue_comment",
+              commentId: "67890",
+              isPR: false,
+              baseBranch: "main",
+              claudeBranch: "claude/issue-67890-20240101-1200",
+              issueNumber: "67890",
+              commentBody: "@claude return Promise<OrderView>\n\non:\n  push:",
+            },
+          },
+          mockGitHubData,
+          false,
+          "tag",
+        );
+
+        expect(prompt).toContain(
+          "@claude return Promise<OrderView>\n\non:\n  push:",
+        );
+      } finally {
+        if (previous === undefined) delete process.env.USE_SIMPLE_PROMPT;
+        else process.env.USE_SIMPLE_PROMPT = previous;
+      }
+    },
+  );
+
+  test.each([
+    ["issues", "writer", true],
+    ["issues", "someone-else", false],
+    ["pull_request", "writer", true],
+    ["issue_comment", "writer", false],
+  ])(
+    "on an %s event that writer triggers, a body by %s is kept as typed: %p",
+    (eventName, author, asTyped) => {
+      const previous = process.env.USE_SIMPLE_PROMPT;
+      try {
+        for (const simple of ["false", "true"]) {
+          process.env.USE_SIMPLE_PROMPT = simple;
+          const prompt = generatePrompt(
+            {
+              repository: "owner/repo",
+              claudeCommentId: "12345",
+              triggerPhrase: "@claude",
+              githubContext: { actor: "writer", inputs: {} },
+              eventData: {
+                eventName,
+                eventAction: "opened",
+                isPR: eventName === "pull_request",
+                prNumber: "1",
+                issueNumber: "1",
+                commentBody: "@claude fix",
+                baseBranch: "main",
+                claudeBranch: "claude/issue-1",
+              },
+            } as any,
+            {
+              ...mockGitHubData,
+              contextData: {
+                ...mockGitHubData.contextData,
+                author: { __typename: "User", login: author },
+                body: "@claude return Promise<OrderView>",
+                bodyHTML: "<p>@claude return Promise</p>",
+              },
+            } as any,
+            false,
+            "tag",
+          );
+          const body = asTyped ? "Promise<OrderView>" : "Promise";
+          expect(prompt).toContain(`_body>\n@claude return ${body}\n</`);
+        }
+      } finally {
+        if (previous === undefined) delete process.env.USE_SIMPLE_PROMPT;
+        else process.env.USE_SIMPLE_PROMPT = previous;
+      }
+    },
+  );
 
   test("should generate prompt for issue_comment event", async () => {
     const envVars: PreparedContext = {
@@ -402,6 +499,7 @@ describe("generatePrompt", () => {
       contextData: {
         title: "Bug: Login form broken",
         body: "The login form is not working",
+        bodyHTML: "<p>The login form is not working</p>",
         author: { login: "testuser" },
         state: "OPEN",
         labels: { nodes: [] },
@@ -789,8 +887,8 @@ describe("generatePrompt", () => {
 
     // Should have git command instructions
     expect(prompt).toContain("Use git commands via the Bash tool");
-    expect(prompt).toContain("git add");
-    expect(prompt).toContain("git commit");
+    expect(prompt).toContain("scripts/git-add.sh");
+    expect(prompt).toContain("scripts/git-commit.sh -m");
     expect(prompt).toContain("scripts/git-push.sh origin");
 
     // Should use the minimal comment tool
@@ -1073,7 +1171,7 @@ describe("buildAllowedToolsString", () => {
     const result = buildAllowedToolsString();
 
     // The base tools should be in the result
-    // Edit/MultiEdit/Write are NOT in allowedTools — acceptEdits permission mode handles them
+    // Edit/MultiEdit/Write are NOT in allowedTools — the permission mode handles them
     expect(result).not.toContain("Edit");
     expect(result).not.toContain("Write");
     expect(result).toContain("Glob");
@@ -1082,8 +1180,9 @@ describe("buildAllowedToolsString", () => {
     expect(result).toContain("Read");
 
     // Default is no commit signing, so should have specific Bash git commands
-    expect(result).toContain("Bash(git add:*)");
-    expect(result).toContain("Bash(git commit:*)");
+    expect(result).toContain("scripts/git-add.sh:*)");
+    expect(result).toContain("scripts/git-commit.sh:*)");
+    expect(result).not.toContain("Bash(git commit:*)");
     expect(result).toContain("scripts/git-push.sh:*)");
     expect(result).toContain("mcp__github_comment__update_claude_comment");
 
@@ -1104,8 +1203,8 @@ describe("buildAllowedToolsString", () => {
     expect(result).not.toContain("Write");
 
     // Should have specific Bash git commands for non-signing mode
-    expect(result).toContain("Bash(git add:*)");
-    expect(result).toContain("Bash(git commit:*)");
+    expect(result).toContain("scripts/git-add.sh:*)");
+    expect(result).toContain("scripts/git-commit.sh:*)");
     expect(result).toContain("mcp__github_comment__update_claude_comment");
 
     // Should not have commit signing tools
@@ -1197,10 +1296,10 @@ describe("buildAllowedToolsString", () => {
     expect(result).not.toContain("Write");
 
     // Specific Bash git commands should be included
-    expect(result).toContain("Bash(git add:*)");
-    expect(result).toContain("Bash(git commit:*)");
+    expect(result).toContain("scripts/git-add.sh:*)");
+    expect(result).toContain("scripts/git-commit.sh:*)");
     expect(result).toContain("scripts/git-push.sh:*)");
-    expect(result).toContain("Bash(git rm:*)");
+    expect(result).toContain("scripts/git-rm.sh:*)");
 
     // Comment tool from minimal server should be included
     expect(result).toContain("mcp__github_comment__update_claude_comment");
@@ -1216,7 +1315,7 @@ describe("buildAllowedToolsString", () => {
 
     // Base tools should be present
     expect(result).toContain("Read");
-    expect(result).toContain("Bash(git add:*)");
+    expect(result).toContain("scripts/git-add.sh:*)");
 
     // Custom tools should be included
     expect(result).toContain("CustomTool1");
@@ -1385,5 +1484,80 @@ describe("prepareContext validation errors", () => {
     expect(() => prepareContext(context, commentId)).toThrow(
       "CLAUDE_BRANCH is required for issue_comment event",
     );
+  });
+});
+
+describe("extractUserRequestFromContext", () => {
+  const extract = (
+    bodyAuthor: string | null,
+    actor: string,
+    typename = "User",
+  ) =>
+    extractUserRequestFromContext(
+      {
+        repository: "o/r",
+        triggerPhrase: "@claude",
+        claudeCommentId: "1",
+        eventData: {
+          eventName: "issues",
+          eventAction: "labeled",
+          issueNumber: "1",
+          labelTrigger: "claude",
+        },
+        githubContext: { actor },
+      } as any,
+      {
+        contextData: {
+          body: "A bug. @claude /deploy now",
+          bodyHTML: "<p>A bug. @claude /deploy now</p>",
+          author: bodyAuthor
+            ? { __typename: typename, login: bodyAuthor }
+            : null,
+        },
+      } as any,
+    );
+
+  test("uses the body when its author is the person who triggered the run", () => {
+    expect(extract("maintainer", "maintainer")).toBe("/deploy now");
+    expect(extract("Maintainer", "maintainer")).toBe("/deploy now");
+  });
+
+  test("matches a bot's GraphQL login to its actor name", () => {
+    expect(extract("some-app", "some-app[bot]", "Bot")).toBe("/deploy now");
+  });
+
+  test("does not treat a person as a bot with the same name", () => {
+    expect(extract("some-app", "some-app[bot]", "User")).toBeNull();
+  });
+
+  test("ignores the body when someone else wrote it", () => {
+    expect(extract("outsider", "maintainer")).toBeNull();
+  });
+
+  test("uses a comment only when its author triggered the run", () => {
+    const fromComment = (commentAuthor: string, actor: string) =>
+      extractUserRequestFromContext(
+        {
+          repository: "o/r",
+          triggerPhrase: "@claude",
+          claudeCommentId: "1",
+          eventData: {
+            eventName: "issue_comment",
+            commentBody: "@claude /deploy now",
+          },
+          githubContext: {
+            eventName: "issue_comment",
+            actor,
+            payload: { comment: { user: { login: commentAuthor } } },
+          },
+        } as any,
+        { contextData: {} } as any,
+      );
+    expect(fromComment("maintainer", "maintainer")).toBe("/deploy now");
+    expect(fromComment("outsider", "maintainer")).toBeNull();
+  });
+
+  test("ignores the body when its author is unknown", () => {
+    expect(extract(null, "maintainer")).toBeNull();
   });
 });

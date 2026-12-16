@@ -6,6 +6,7 @@ export const PR_QUERY = `
       pullRequest(number: $number) {
         title
         body
+        bodyHTML
         author {
           __typename
           login
@@ -57,6 +58,7 @@ export const PR_QUERY = `
             id
             databaseId
             body
+            bodyHTML
             author {
               __typename
               login
@@ -76,6 +78,7 @@ export const PR_QUERY = `
               login
             }
             body
+            bodyHTML
             state
             submittedAt
             updatedAt
@@ -85,6 +88,7 @@ export const PR_QUERY = `
                 id
                 databaseId
                 body
+                bodyHTML
                 path
                 line
                 diffHunk
@@ -111,6 +115,7 @@ export const ISSUE_QUERY = `
       issue(number: $number) {
         title
         body
+        bodyHTML
         author {
           __typename
           login
@@ -129,6 +134,7 @@ export const ISSUE_QUERY = `
             id
             databaseId
             body
+            bodyHTML
             author {
               __typename
               login
