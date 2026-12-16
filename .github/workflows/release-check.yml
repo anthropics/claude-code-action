@@ -80,7 +80,7 @@ jobs:
 
       - name: Run the action
         id: claude
-        uses: anthropics/claude-code-action@9edcec4475e3cbbcb2f4154654365508c78ca627
+        uses: anthropics/claude-code-action@0569eecb7750973246dea196ef613cb6082ac9cc
         with:
           github_token: ${{ github.token }}
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -98,6 +98,10 @@ jobs:
             --permission-mode auto
             --model claude-opus-5
             ${{ matrix.prompt && '--allowedTools "Edit,Write,Bash(git add:*),Bash(git commit:*),Bash(git push:*)"' || '' }}
+
+      - name: Check that the signing key is gone
+        if: always() && matrix.ssh_signing == 'true'
+        run: test ! -e ~/.ssh/claude_signing_key
 
       - name: Check the MCP servers and their config
         if: always()
@@ -166,7 +170,7 @@ jobs:
         run: |
           git clone -q "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/action"
           cd "$RUNNER_TEMP/action"
-          git checkout -q 9edcec4475e3cbbcb2f4154654365508c78ca627
+          git checkout -q 0569eecb7750973246dea196ef613cb6082ac9cc
           bun install --production
           yq '.runs.steps[] | select(.id == "run") | .run' action.yml > "$RUNNER_TEMP/run.sh"
           repo="repos/$GITHUB_REPOSITORY"
@@ -230,21 +234,10 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - { os: macos-latest, version: main, config: file }
-          - { os: ubuntu-latest, version: main, config: file }
           - { os: windows-latest, version: main, config: argument }
-          - {
-              os: windows-latest,
-              version: main,
-              config: file,
-              bots: "dependabot[bot]",
-            }
-          - {
-              os: ubuntu-latest,
-              version: main,
-              config: argument,
-              executable: true,
-            }
+          - { os: macos-latest, version: main, config: argument }
+          - { os: ubuntu-latest, version: main, config: argument }
+          - { os: ubuntu-latest, version: main, config: argument, bun: shell }
     defaults:
       run:
         shell: bash
@@ -322,7 +315,7 @@ jobs:
         id: main
         if: matrix.version == 'main'
         continue-on-error: ${{ matrix.stops || false }}
-        uses: anthropics/claude-code-action@9edcec4475e3cbbcb2f4154654365508c78ca627
+        uses: anthropics/claude-code-action@0569eecb7750973246dea196ef613cb6082ac9cc
         with:
           github_token: ${{ github.token }}
           anthropic_api_key: not-a-key
