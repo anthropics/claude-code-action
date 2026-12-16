@@ -285,7 +285,13 @@ export function githubHtmlToText(
         frames.push({ tag, text: "" });
         end(() => {
           inPre--;
-          write(fenced(frames.pop()!.text.replace(/\n?$/, "\n"), lang));
+          // A carriage return shows as nothing and is no longer trimmed off
+          // inside a quote, so it is dropped with the line ending it came on.
+          const code = frames
+            .pop()!
+            .text.replace(/\r\n/g, "\n")
+            .replace(/\n?$/, "\n");
+          write(fenced(code, lang));
         });
         return;
       }
@@ -414,10 +420,13 @@ export function githubHtmlToText(
         end(() => {
           quotes--;
           const frame = frames.pop()!;
+          // The quoted lines aren't trimmed here: the pass at the end trims
+          // every line it isn't protecting, and trimming here would reach
+          // inside a quoted code block too.
           const quoted = frame.text
             .trim()
             .split("\n")
-            .map((line) => `> ${line}`.trimEnd())
+            .map((line) => `> ${line}`)
             .join("\n");
           write(`\n${quoted}\n\n`);
         });
@@ -475,15 +484,28 @@ export function githubHtmlToText(
   // Drop trailing spaces and runs of blank lines, except in code blocks.
   const lines: string[] = [];
   let openFence: string | undefined;
+  let fenceQuote = "";
   for (const line of text.split("\n")) {
-    if (openFence !== undefined) {
+    // Every line of a code block inside a quote carries the same marker, so a
+    // line without it ends the block, whatever the line looks like. Without
+    // that bound, a quoted line that only looks like a fence would protect the
+    // rest of the text from here on.
+    if (
+      openFence !== undefined &&
+      (!fenceQuote || line.startsWith(fenceQuote))
+    ) {
       lines.push(line);
       if (line === openFence) openFence = undefined;
       continue;
     }
+    openFence = undefined;
     // A fence opens a code block only on a line of its own, apart from the
-    // language; a long code span on its own line is not one.
-    openFence = /^(`{3,})[^`]*$/.exec(line)?.[1];
+    // language; a long code span on its own line is not one. A quote marker
+    // counts as part of the fence, so that a code block inside a quote is
+    // protected and closes on a line quoted to the same depth.
+    const fence = /^((?:> )*)(`{3,})[^`]*$/.exec(line);
+    fenceQuote = fence?.[1] ?? "";
+    openFence = fence ? fenceQuote + fence[2] : undefined;
     const trimmed = line.trimEnd();
     if (trimmed === "" && (lines.length === 0 || lines.at(-1) === "")) continue;
     lines.push(trimmed);

@@ -170,6 +170,43 @@ describe("githubHtmlToText", () => {
     );
   });
 
+  it("keeps the trailing whitespace of a code block inside a quote", () => {
+    // A reviewer quoting a diff that only changes trailing spaces: without
+    // the spaces the removed and added lines read as the same line.
+    expect(
+      githubHtmlToText(
+        '<blockquote><pre lang="diff"><code>-line  \n+line\n </code></pre></blockquote><p>after   </p>',
+      ),
+    ).toBe("> ```diff\n> -line  \n> +line\n>  \n> ```\n\nafter");
+    expect(
+      githubHtmlToText(
+        "<blockquote><blockquote><pre><code>a  \nb\n</code></pre></blockquote></blockquote><p>t   </p>",
+      ),
+    ).toBe("> > ```\n> > a  \n> > b\n> > ```\n\nt");
+  });
+
+  it("still trims quoted prose and the blank lines around a quote", () => {
+    expect(
+      githubHtmlToText(
+        "<blockquote><p>hello   </p><p>b</p></blockquote><p></p><p></p><p>z</p>",
+      ),
+    ).toBe("> hello\n>\n> b\n\nz");
+    // Prose after a code block in the same quote is still trimmed.
+    expect(
+      githubHtmlToText(
+        "<blockquote><pre><code>a\n\nb\n</code></pre><p>after   </p></blockquote>",
+      ),
+    ).toBe("> ```\n> a\n> \n> b\n> ```\n>\n> after");
+  });
+
+  it("a quoted line that only looks like a fence protects nothing", () => {
+    expect(
+      githubHtmlToText(
+        "<blockquote><p>```</p></blockquote><p>t   </p><p></p><p></p><p>u   </p>",
+      ),
+    ).toBe("> ```\n\nt\n\nu");
+  });
+
   it("maps an uploaded image to the downloaded file", () => {
     const guid = "0123abcd-0000-4000-8000-0123456789ab";
     const html = `<p><a href="https://github.com/user-attachments/assets/${guid}"><img src="https://private-user-images.githubusercontent.com/1/2-${guid}.png?jwt=x" alt="screenshot" style="max-width: 100%;"></a></p>`;
