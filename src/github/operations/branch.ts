@@ -19,6 +19,7 @@ import type { Octokits } from "../api/client";
 import type { FetchDataResult } from "../data/fetcher";
 import { generateBranchName } from "../../utils/branch-template";
 import { fetchDepthArgs } from "./fetch-depth";
+import { refuseGitProgramsInCheckout } from "./git-programs";
 import { forksAllowed } from "../validation/fork-pr";
 
 /**
@@ -185,7 +186,7 @@ export async function setupBranch(
   githubData: FetchDataResult,
   context: ParsedGitHubContext,
   triggerTime: string | undefined,
-  skipLfsDownloads: boolean,
+  isUntrustedPr: boolean,
 ): Promise<BranchInfo> {
   const { owner, repo } = context.repository;
   const entityNumber = context.entityNumber;
@@ -266,6 +267,8 @@ export async function setupBranch(
         }
       }
 
+      if (isUntrustedPr) refuseGitProgramsInCheckout();
+
       const localBranch = prData.isCrossRepository
         ? `pr-${entityNumber}`
         : branchName;
@@ -274,7 +277,7 @@ export async function setupBranch(
       execGit(
         ["checkout", "-B", localBranch, headSha, "--"],
         // Files that Git LFS would download stay as pointer files.
-        skipLfsDownloads
+        isUntrustedPr
           ? { ...process.env, GIT_LFS_SKIP_SMUDGE: "1" }
           : process.env,
       );

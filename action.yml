@@ -221,8 +221,10 @@ runs:
       run: |
         echo "Using custom Bun executable: $PATH_TO_BUN_EXECUTABLE"
         # Add the directory containing the custom executable to PATH
-        BUN_DIR=$(dirname "$PATH_TO_BUN_EXECUTABLE")
-        echo "$BUN_DIR" >> "$GITHUB_PATH"
+        # A bare name is found on PATH already, and its directory would be the checkout.
+        case "$PATH_TO_BUN_EXECUTABLE" in
+          */* | *\\*) dirname "$PATH_TO_BUN_EXECUTABLE" >> "$GITHUB_PATH" ;;
+        esac
 
     - name: Install Dependencies
       shell: bash
@@ -265,7 +267,7 @@ runs:
         # Keep a copy of the bun binary alongside the action's own files so
         # post-steps use the same version the action installed or was given.
         mkdir -p "$GITHUB_ACTION_PATH/bin"
-        for bun_path in "$PATH_TO_BUN_EXECUTABLE" "$SETUP_BUN_PATH" "$(command -v bun || true)"; do
+        for bun_path in "$(command -v "$PATH_TO_BUN_EXECUTABLE" || true)" "$SETUP_BUN_PATH" "$(command -v bun || true)"; do
           if [ -n "$bun_path" ] && [ -x "$bun_path" ]; then
             cp "$bun_path" "$GITHUB_ACTION_PATH/bin/bun"
             break
@@ -285,6 +287,16 @@ runs:
       id: run
       shell: bash
       run: |
+        # Passes these on through a pipe, so that they are not in the environment of a
+        # process that runs for the whole session. Not on Windows, where Bun can't take a
+        # pipe from Bash.
+        private_env=(ACTIONS_ID_TOKEN_REQUEST_TOKEN ALL_INPUTS DEFAULT_WORKFLOW_TOKEN OVERRIDE_GITHUB_TOKEN SSH_SIGNING_KEY)
+        if [ "$RUNNER_OS" != "Windows" ]; then
+          exec 3< <(for name in "${private_env[@]}"; do printf '%s=%s\0' "$name" "${!name}"; done)
+          unset "${private_env[@]}"
+          export ACTION_PRIVATE_ENV_FD=3
+        fi
+
         # Keep these options wherever the action runs its own scripts, so that Bun
         # takes its settings from the action's directory. Bun before 1.4.3 logs
         # "directory mismatch" for --tsconfig-override (oven-sh/bun#25730).
@@ -292,7 +304,15 @@ runs:
         # Bash reads this script as it runs, so exec also keeps it from running what a
         # session adds. When the run is cancelled, the runner signals only this step's
         # own process, and Bun has to get that signal to stop the session.
-        exec bun --no-env-file \
+        #
+        # Bun takes more settings from the directory it starts in, so start it in the
+        # action's. start-directory.ts moves back. Bash's paths don't work on Windows.
+        start_options=()
+        if [ "$RUNNER_OS" != "Windows" ]; then
+          export ACTION_START_DIRECTORY="$PWD"
+          start_options=(--cwd="$GITHUB_ACTION_PATH")
+        fi
+        exec bun "${start_options[@]}" --no-env-file \
           --config="${GITHUB_ACTION_PATH}/bunfig.toml" \
           --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" \
           run ${GITHUB_ACTION_PATH}/src/entrypoints/run.ts
@@ -446,6 +466,13 @@ runs:
           --config="${GITHUB_ACTION_PATH}/bunfig.toml" \
           --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" \
           run ${GITHUB_ACTION_PATH}/src/entrypoints/cleanup-ssh-signing.ts
+
+    # The action deletes it itself, unless it is killed first.
+    - name: Remove the session's git credentials
+      if: always()
+      continue-on-error: true
+      shell: bash
+      run: rm -f "${RUNNER_TEMP:?}/git-credentials-session.config"
 
     - name: Revoke app token
       if: always() && inputs.github_token == '' && steps.run.outputs.github_token != '' && steps.run.outputs.skipped_due_to_workflow_validation_mismatch != 'true'

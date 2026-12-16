@@ -1,0 +1,25 @@
+import { closeSync, readFileSync } from "fs";
+
+/**
+ * Takes in the variables that action.yml passes through a pipe, which keeps them out of
+ * the environment that the process starts with.
+ */
+export function readPrivateEnv(): void {
+  const fd = Number(process.env.ACTION_PRIVATE_ENV_FD);
+  delete process.env.ACTION_PRIVATE_ENV_FD;
+  if (!fd) return;
+  let entries: string;
+  try {
+    entries = readFileSync(fd, "utf8");
+    closeSync(fd);
+  } catch {
+    throw new Error(
+      "The action's inputs could not be read from its script. If path_to_bun_executable is a wrapper for Bun, it must leave open file descriptors as they are.",
+    );
+  }
+  for (const entry of entries.split("\0")) {
+    const end = entry.indexOf("=");
+    const value = entry.slice(end + 1);
+    if (end > 0 && value) process.env[entry.slice(0, end)] = value;
+  }
+}
