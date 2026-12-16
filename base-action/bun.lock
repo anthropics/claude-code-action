@@ -6,7 +6,7 @@
       "name": "@anthropic-ai/claude-code-base-action",
       "dependencies": {
         "@actions/core": "^2.0.3",
-        "@anthropic-ai/claude-agent-sdk": "^0.3.350",
+        "@anthropic-ai/claude-agent-sdk": "^0.3.351",
         "shell-quote": "1.9.0",
       },
       "devDependencies": {
@@ -27,23 +27,23 @@
 
     "@actions/io": ["@actions/io@2.0.0", "", {}, "sha512-Jv33IN09XLO+0HS79aaODsvIRyduiF7NY/F6LYeK5oeUmrsz7aFdRphQjFoESF4jS7lMauDOttKALcpapVDIAg=="],
 
-    "@anthropic-ai/claude-agent-sdk": ["@anthropic-ai/claude-agent-sdk@0.3.350", "", { "optionalDependencies": { "@anthropic-ai/claude-agent-sdk-darwin-arm64": "0.3.350", "@anthropic-ai/claude-agent-sdk-darwin-x64": "0.3.350", "@anthropic-ai/claude-agent-sdk-linux-arm64": "0.3.350", "@anthropic-ai/claude-agent-sdk-linux-arm64-musl": "0.3.350", "@anthropic-ai/claude-agent-sdk-linux-x64": "0.3.350", "@anthropic-ai/claude-agent-sdk-linux-x64-musl": "0.3.350", "@anthropic-ai/claude-agent-sdk-win32-arm64": "0.3.350", "@anthropic-ai/claude-agent-sdk-win32-x64": "0.3.350" }, "peerDependencies": { "@anthropic-ai/sdk": ">=0.93.0", "@modelcontextprotocol/sdk": "^1.29.0", "zod": "^4.0.0" } }, "sha512-x2aY85hiT5vKUV9vBLLQfmmBXbp1Is3Egb6GWvpNZxXL0SRb121lBUECUQye1EJifbyLz71Iw3wZ7oM4CUsCfQ=="],
+    "@anthropic-ai/claude-agent-sdk": ["@anthropic-ai/claude-agent-sdk@0.3.351", "", { "optionalDependencies": { "@anthropic-ai/claude-agent-sdk-darwin-arm64": "0.3.351", "@anthropic-ai/claude-agent-sdk-darwin-x64": "0.3.351", "@anthropic-ai/claude-agent-sdk-linux-arm64": "0.3.351", "@anthropic-ai/claude-agent-sdk-linux-arm64-musl": "0.3.351", "@anthropic-ai/claude-agent-sdk-linux-x64": "0.3.351", "@anthropic-ai/claude-agent-sdk-linux-x64-musl": "0.3.351", "@anthropic-ai/claude-agent-sdk-win32-arm64": "0.3.351", "@anthropic-ai/claude-agent-sdk-win32-x64": "0.3.351" }, "peerDependencies": { "@anthropic-ai/sdk": ">=0.93.0", "@modelcontextprotocol/sdk": "^1.29.0", "zod": "^4.0.0" } }, "sha512-ejOUE4r91ZEwT914EpRVg94TX6NRQ29+iCuRSKSvc/9BKfwW56BCCN7QGTsuJQ0rBVxQAWlKcMwbtfFeq0ISug=="],
 
-    "@anthropic-ai/claude-agent-sdk-darwin-arm64": ["@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.350", "", { "os": "darwin", "cpu": "arm64" }, "sha512-lwIVWSAqqFKunNovjyOoc3gQra8CHMQguF3waLkuWanIGIxH58eTVjas6ZhpYjghvLwsnSfnpTXlN3tUWtvfCA=="],
+    "@anthropic-ai/claude-agent-sdk-darwin-arm64": ["@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.351", "", { "os": "darwin", "cpu": "arm64" }, "sha512-jmyVpa+v5MkyQmItw2Pl8MTv/Y/E0aGlUxKQEVWc2gW5x4+WiR4FMQSNyRUFxnEl5n+uC1KT+xGM8e4j/mP/sw=="],
 
-    "@anthropic-ai/claude-agent-sdk-darwin-x64": ["@anthropic-ai/claude-agent-sdk-darwin-x64@0.3.350", "", { "os": "darwin", "cpu": "x64" }, "sha512-Sv+mY7iGGgr0qUWP8YgScE8CYyGtiv0hhBH4/JbWuSNz7wmjVImJJXiocR3nRAoPLac+aGlE32qTnP+jFUlHlw=="],
+    "@anthropic-ai/claude-agent-sdk-darwin-x64": ["@anthropic-ai/claude-agent-sdk-darwin-x64@0.3.351", "", { "os": "darwin", "cpu": "x64" }, "sha512-MAorlD7JwTYmczW8WLanHVto30WyV6tYH++njdBBtakdp9OzC+nSZN/1Fg0T7HZvLUflkvHNCQHNjxDFMf0ipQ=="],
 
-    "@anthropic-ai/claude-agent-sdk-linux-arm64": ["@anthropic-ai/claude-agent-sdk-linux-arm64@0.3.350", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-Af8hF0orcVpfekJyJUNnpTLEUqsgzzPgtY5I2jXqoj4LkySX3UAPtsiOdjhrCjuoWfhMlhU3IbtC3L5VWj6arg=="],
+    "@anthropic-ai/claude-agent-sdk-linux-arm64": ["@anthropic-ai/claude-agent-sdk-linux-arm64@0.3.351", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-/7bc3laFx3XeEnaC6HrphN0zDStkKhDIDzpwhVHE3ZR7mbALw/HDBm/JwxFwSM73cjemzYb10w0co0hP0wIZrA=="],
 
-    "@anthropic-ai/claude-agent-sdk-linux-arm64-musl": ["@anthropic-ai/claude-agent-sdk-linux-arm64-musl@0.3.350", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-PI8T2fF0q996uRWNIHiEnObqo1+loa/F1VaM+e4NqZDBuX/GgsDThL3cslmMi6r1i5YzcRRrKeT1v8EVcKg0tg=="],
+    "@anthropic-ai/claude-agent-sdk-linux-arm64-musl": ["@anthropic-ai/claude-agent-sdk-linux-arm64-musl@0.3.351", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-cOXSg+58GHqmKoc3jAweYf/8PuZ8jMzCwzwm+850XnFoiOxp1S6kQzgaUF0V92SO3SAB8fYLEvic6fluoMmFzA=="],
 
-    "@anthropic-ai/claude-agent-sdk-linux-x64": ["@anthropic-ai/claude-agent-sdk-linux-x64@0.3.350", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-j6hYUxBYq+RPTszb12FFbUg8GtfNEZPd5yAIPIPFUE1g3uuS2JFmF0wwMbc1yWbrsA9BUr2Z8KQVD07t2fEy2w=="],
+    "@anthropic-ai/claude-agent-sdk-linux-x64": ["@anthropic-ai/claude-agent-sdk-linux-x64@0.3.351", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-FLkNYsTqRi3B8G1L06krRT3sonBG8wdZUpOYRGJCNI+0brH0AUgrCP1YS3yDbip/NCEGRGDgFIKuF2cvprRHcQ=="],
 
-    "@anthropic-ai/claude-agent-sdk-linux-x64-musl": ["@anthropic-ai/claude-agent-sdk-linux-x64-musl@0.3.350", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-WZIQ0dMwK5eaagcf6hi0g0nhO0NzKH2rS3bWzSJvtDG6f6vbEygJJ++2HZiP6jEgPQeZXbSvmFtXJkiIqbjIyw=="],
+    "@anthropic-ai/claude-agent-sdk-linux-x64-musl": ["@anthropic-ai/claude-agent-sdk-linux-x64-musl@0.3.351", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-Tkdj0mNHBAWRKwe681Cpz401aQU50GsHhCcdBaazPkFJCL6GIBoRSNjyCGbvjFgfTKwWtHus1FGgABZDeZXAzA=="],
 
-    "@anthropic-ai/claude-agent-sdk-win32-arm64": ["@anthropic-ai/claude-agent-sdk-win32-arm64@0.3.350", "", { "os": "win32", "cpu": "arm64" }, "sha512-EBBGtqetxB3EBL8B0Z73+OZmKm3YCNa6rTWdDiiGjEv7XZQfiG/ioi2Edt94F5mJwbXFScWWl7vDqC1t3vnK8g=="],
+    "@anthropic-ai/claude-agent-sdk-win32-arm64": ["@anthropic-ai/claude-agent-sdk-win32-arm64@0.3.351", "", { "os": "win32", "cpu": "arm64" }, "sha512-6yWgey9HAQLKMaRMFAJpIPgdSpw+YVbXx4CXmcn+PCtSVwK6/5voGjgA7bQldhhOaLBpOfqlEsfqf2hSMiEzSQ=="],
 
-    "@anthropic-ai/claude-agent-sdk-win32-x64": ["@anthropic-ai/claude-agent-sdk-win32-x64@0.3.350", "", { "os": "win32", "cpu": "x64" }, "sha512-oX13PVC766j3nX/b5YGu7FhFguO85Hd2/o60KQ+rZKtfpbFeY//0swPQV3Ted8i4OUn6kM5xLkVlrvXi0fG9xQ=="],
+    "@anthropic-ai/claude-agent-sdk-win32-x64": ["@anthropic-ai/claude-agent-sdk-win32-x64@0.3.351", "", { "os": "win32", "cpu": "x64" }, "sha512-e12CY5xBzLMvAYp4PqMKexuIUHo0C54aRNxxXvbWfTTwOjseWnfReS3h7E8KE9m/JybS8fDYJldXN2NCdNK4Sw=="],
 
     "@anthropic-ai/sdk": ["@anthropic-ai/sdk@0.93.0", "", { "dependencies": { "json-schema-to-ts": "^3.1.1" }, "peerDependencies": { "zod": "^3.25.0 || ^4.0.0" }, "optionalPeers": ["zod"], "bin": { "anthropic-ai-sdk": "bin/cli" } }, "sha512-q9vaSZQVFx6B/gPxetGYfLXSJD5v0sOmh0OpZDq7yCrTSA+Rscvrtyol7JJTW40wEpQB4U1B4JXzxQitbQ3CAA=="],
 
