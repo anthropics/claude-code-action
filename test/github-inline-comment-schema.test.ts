@@ -36,6 +36,21 @@ describe("create_inline_comment input schema (#1767)", () => {
     }
   });
 
+  test.each(["line", "startLine"])("rejects fractional %s", (field) => {
+    const result = createInlineCommentPayloadSchema.safeParse({
+      ...validComment,
+      line: 12,
+      [field]: 1.5,
+    });
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues.map((issue) => issue.path)).toContainEqual([
+        field,
+      ]);
+    }
+  });
+
   test("accepts positive single-line and multi-line comment positions", () => {
     expect(
       createInlineCommentPayloadSchema.safeParse({

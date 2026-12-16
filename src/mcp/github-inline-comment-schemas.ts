@@ -15,6 +15,7 @@ export const createInlineCommentInputSchema = {
     ),
   line: z
     .number()
+    .int()
     .positive()
     .optional()
     .describe(
@@ -22,6 +23,7 @@ export const createInlineCommentInputSchema = {
     ),
   startLine: z
     .number()
+    .int()
     .positive()
     .optional()
     .describe(
