@@ -81,8 +81,12 @@ import { redactSecrets } from "../github/utils/sanitizer";
 import { setupWorkloadIdentity } from "../../base-action/src/workload-identity";
 import type { WorkloadIdentityHandle } from "../../base-action/src/workload-identity";
 import { validateEnvironmentVariables } from "../../base-action/src/validate-env";
-import { setupClaudeCodeSettings } from "../../base-action/src/setup-claude-code-settings";
+import {
+  settingsDenyRules,
+  setupClaudeCodeSettings,
+} from "../../base-action/src/setup-claude-code-settings";
 import { installPlugins } from "../../base-action/src/install-plugins";
+import { withoutActionSecrets } from "../../base-action/src/session-env";
 import { preparePrompt } from "../../base-action/src/prepare-prompt";
 import { onCancel } from "../../base-action/src/cancel";
 import { GITHUB_SERVER_URL } from "../github/api/config";
@@ -140,7 +144,7 @@ export async function installClaudeCode(): Promise<string> {
         const child = spawn(
           "bash",
           ["-c", buildInstallCommand(claudeCodeVersion)],
-          { stdio: "inherit" },
+          { stdio: "inherit", env: withoutActionSecrets(process.env) },
         );
         child.on("close", (code) => {
           if (code === 0) resolve();
@@ -513,6 +517,7 @@ async function run() {
           ]
         : []),
       ...signingKeyDenyRules(),
+      ...settingsDenyRules(),
     ];
 
     // A hook runs in the session's current directory, and only the repository root's tool

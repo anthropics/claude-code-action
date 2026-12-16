@@ -1,4 +1,5 @@
 import { spawn, ChildProcess } from "child_process";
+import { withoutActionSecrets } from "./session-env";
 
 const PLUGIN_NAME_REGEX = /^[@a-zA-Z0-9_\-\/\.]+$/;
 const MAX_PLUGIN_NAME_LENGTH = 512;
@@ -143,6 +144,7 @@ async function executeClaudeCommand(
   return new Promise((resolve, reject) => {
     const childProcess: ChildProcess = spawn(claudeExecutable, args, {
       stdio: "inherit",
+      env: withoutActionSecrets(process.env),
     });
 
     childProcess.on("close", (code: number | null) => {
