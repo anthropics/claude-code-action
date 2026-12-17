@@ -512,6 +512,12 @@ export const WORKTREE_DENY_RULES = [
 // Git can't add a worktree while this file is where it keeps its list of them.
 const WORKTREES_BLOCKED = "Worktrees are off while Claude runs\n";
 
+/** Whether the checkout is a worktree itself. Its list is then also that of other jobs. */
+function isLinkedWorktree(): boolean {
+  const path = resolveGitPath("commondir");
+  return path !== null && existsSync(path);
+}
+
 /**
  * Keeps the session from adding git worktrees. Hooks run in the directory where Claude
  * or a subagent works, and the action restores the trusted branch's config only in the
@@ -524,8 +530,8 @@ const WORKTREES_BLOCKED = "Worktrees are off while Claude runs\n";
 export function blockWorktrees(): () => void {
   const list = resolveGitPath("worktrees");
   if (!list) return () => {};
-  // In a checkout that is a worktree itself, the list is also that of other jobs.
-  if (!existsSync(resolveGitPath("commondir")!)) {
+  const isShared = isLinkedWorktree();
+  if (!isShared) {
     try {
       rmdirSync(list); // Git does this too when it's empty.
     } catch {
@@ -547,11 +553,15 @@ export function blockWorktrees(): () => void {
   } catch {
     // Git can't add one either.
   }
-  return () => allowWorktrees(list);
+  return () => {
+    if (!isShared) allowWorktrees(list);
+  };
 }
 
 /** Undoes blockWorktrees. With no argument, for a run in this checkout that was killed. */
-export function allowWorktrees(list = resolveGitPath("worktrees")): void {
+export function allowWorktrees(
+  list = isLinkedWorktree() ? null : resolveGitPath("worktrees"),
+): void {
   if (!list) return;
   try {
     const stats = statSync(list, { throwIfNoEntry: false });

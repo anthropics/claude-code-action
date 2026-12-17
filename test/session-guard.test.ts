@@ -1153,6 +1153,19 @@ describe("session guard", () => {
       addWorktree("b");
     });
 
+    test("isn't undone by a run in another worktree", () => {
+      addWorktree("a");
+      const undo = blockWorktrees();
+      const { mode } = statSync(".git/worktrees");
+      process.chdir(join(dir, "a"));
+      allowWorktrees();
+      blockWorktrees()();
+      process.chdir(join(dir, "repo"));
+      expect(statSync(".git/worktrees").mode).toBe(mode);
+      undo();
+      expect(statSync(".git/worktrees").mode).not.toBe(mode);
+    });
+
     test("doesn't wait for a pipe that the session left", () => {
       const undo = blockWorktrees();
       rmSync(".git/worktrees");
