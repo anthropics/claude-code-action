@@ -201,6 +201,8 @@ describe("refuseGitProgramsInCheckout", () => {
   test.each([
     ["lfs.extension.x.clean", "~/bin/filter %f"],
     ["lfs.extension.x.smudge", '"$RUNNER_TEMP"/filter'],
+    ["lfs.extension.x.clean", "cat\t/opt/filter"],
+    ["lfs.extension.x.clean", "python3  /opt/filter.py"],
     ["lfs.customtransfer.x.path", "$RUNNER_TEMP/filter"],
     ["lfs.customtransfer.x.path", "cat ./scripts/filter"],
   ])("refuses %s as %j, which Git LFS doesn't expand", (key, value) => {

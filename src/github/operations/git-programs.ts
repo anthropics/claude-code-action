@@ -276,11 +276,14 @@ function isSafe(command: string, locate: Locate): boolean {
 
 /**
  * Whether the shell would run the same program as Git LFS, which doesn't expand its own
- * settings: to it, ~/a is a file in the checkout. It takes all of a path as one name.
+ * settings: to it, ~/a is a file in the checkout. It takes all of a path as one name,
+ * and splits other commands at each single space.
  */
 const isSameWithoutShell = ({ key, value }: ConfigEntry): boolean =>
   !/^lfs\./i.test(key) ||
-  !(/\.path$/i.test(key) ? /[\s~$"'|]/ : /[~$"'|]/).test(value);
+  !(/\.path$/i.test(key) ? /[\s~$"'|]/ : /[~$"'|]|[^\S ]|^ | $| {2}/).test(
+    value,
+  );
 
 /**
  * For a pull request whose author doesn't have write access, both before its head is
