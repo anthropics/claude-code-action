@@ -33,11 +33,19 @@ export function maskMarketplaceSecrets(input: string): void {
   const normalized = input.trim();
   // `//user:password@host` is read as a local path elsewhere, but it can still carry one.
   if (isLocalPath(normalized) && !normalized.startsWith("//")) return;
+  // Everything before the last `@` of the authority, with or without a scheme, as a
+  // whole and split at the first `:`, since either part alone can be the credential.
+  const authority = normalized.replace(/^[^\s/@]*\/\//, "").split("/")[0] ?? "";
+  const at = authority.lastIndexOf("@");
+  const userInfo = at < 0 ? "" : authority.slice(0, at);
+  const colon = userInfo.indexOf(":");
   const pieces = [
-    // Anything before an `@`, with or without a scheme, and anything after `?` or `#`.
-    ...(normalized
-      .match(/^(?:[^\s/@]*\/\/)?([^\s/@]+):([^\s/@]*)@/)
-      ?.slice(1) ?? []),
+    ...(userInfo
+      ? colon < 0
+        ? [userInfo]
+        : [userInfo, userInfo.slice(0, colon), userInfo.slice(colon + 1)]
+      : []),
+    // Anything after `?` or `#`.
     ...normalized
       .split(/[?#]/)
       .slice(1)
