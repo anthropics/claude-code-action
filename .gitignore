@@ -7,3 +7,7 @@ scripts/.git-repo
 scripts/.lfs-config
 
 **/.claude/settings.local.json
+
+# Python bytecode and pytest caches (agent-approval-check)
+__pycache__/
+.pytest_cache/
