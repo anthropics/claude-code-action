@@ -1,7 +1,12 @@
 #!/usr/bin/env bun
 
 import { describe, test, expect, mock, spyOn, afterEach } from "bun:test";
-import { installPlugins } from "../src/install-plugins";
+import {
+  installPlugins,
+  marketplaceLabel,
+  maskMarketplaceSecrets,
+} from "../src/install-plugins";
+import * as core from "@actions/core";
 import * as childProcess from "child_process";
 
 describe("installPlugins", () => {
@@ -730,6 +735,72 @@ describe("installPlugins", () => {
         if (before[name] === undefined) delete process.env[name];
         else process.env[name] = before[name];
       }
+    }
+  });
+
+  test.each([
+    ["https://user:tokenvalue@x.com/a.git", "https://x.com/a.git"],
+    ["https://x.com/a.git?token=tokenvalue", "https://x.com/a.git"],
+    ["https://x.com/a.git", "https://x.com/a.git"],
+    ["user:tokenvalue@x.com/a.git", "the marketplace"],
+    ["//user:tokenvalue@x.com/a.git", "the marketplace"],
+    ["./local/marketplace", "./local/marketplace"],
+    ["/srv/marketplace", "/srv/marketplace"],
+  ])("names %p as %p", (input, expected) => {
+    expect(marketplaceLabel(input)).toBe(expected);
+  });
+
+  test.each([
+    "https://user:tokenvalue@x.com/a.git",
+    "https://x.com/a.git?token=tokenvalue",
+    "user:tokenvalue@x.com/a.git",
+    "//user:tokenvalue@x.com/a.git",
+    "https://x.com/a.git#tokenvalue",
+    "https://user:token%20value@x.com/a.git",
+  ])("has the runner hide the credential in %p", (input) => {
+    const setSecret = spyOn(core, "setSecret").mockImplementation(() => {});
+    try {
+      maskMarketplaceSecrets(input);
+
+      expect(setSecret.mock.calls.flat()).toContain(
+        input.includes("%20") ? "token value" : "tokenvalue",
+      );
+    } finally {
+      setSecret.mockRestore();
+    }
+  });
+
+  test("keeps a marketplace URL's credentials out of the log", async () => {
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      createMockSpawn();
+      await installPlugins(
+        "https://user:tokenvalue@example.com/org/market.git",
+        undefined,
+      );
+
+      const printed = log.mock.calls.flat().join("\n");
+      expect(printed).toContain("https://example.com/org/market.git");
+      expect(printed).not.toContain("tokenvalue");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("keeps a marketplace URL's credentials out of a validation error", async () => {
+    const setSecret = spyOn(core, "setSecret").mockImplementation(() => {});
+    try {
+      await expect(
+        installPlugins(
+          "https://user:tokenvalue@example.com/org/market.git?x=1",
+          undefined,
+        ),
+      ).rejects.toThrow(
+        /https:\/\/example\.com\/org\/market\.git \(marketplace 1\)/,
+      );
+      expect(setSecret.mock.calls.flat()).toContain("tokenvalue");
+    } finally {
+      setSecret.mockRestore();
     }
   });
 });

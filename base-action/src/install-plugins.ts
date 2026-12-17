@@ -1,3 +1,4 @@
+import * as core from "@actions/core";
 import { spawn, ChildProcess } from "child_process";
 import { withoutActionSecrets } from "./session-env";
 
@@ -24,11 +25,65 @@ function isLocalPath(input: string): boolean {
 }
 
 /**
+ * Registers what a marketplace URL can carry a credential in, so that the runner hides it
+ * wherever it is printed, including by the commands the action starts.
+ * @param input - The marketplace URL or local path, as the workflow wrote it
+ */
+export function maskMarketplaceSecrets(input: string): void {
+  const normalized = input.trim();
+  // `//user:password@host` is read as a local path elsewhere, but it can still carry one.
+  if (isLocalPath(normalized) && !normalized.startsWith("//")) return;
+  const pieces = [
+    // Anything before an `@`, with or without a scheme, and anything after `?` or `#`.
+    ...(normalized
+      .match(/^(?:[^\s/@]*\/\/)?([^\s/@]+):([^\s/@]*)@/)
+      ?.slice(1) ?? []),
+    ...normalized
+      .split(/[?#]/)
+      .slice(1)
+      .flatMap((part) => part.split(/[&;=]/)),
+  ];
+  for (const piece of pieces) {
+    if (piece.length < 6) continue;
+    core.setSecret(piece);
+    let decoded;
+    try {
+      decoded = decodeURIComponent(piece);
+    } catch {
+      continue;
+    }
+    if (decoded !== piece) core.setSecret(decoded);
+  }
+}
+
+/**
+ * What a marketplace can be called in a message. A URL can carry a credential in its user
+ * information or its query, so only its host and path are named.
+ * @param input - The marketplace URL or local path, as the workflow wrote it
+ * @returns The name to print, which holds no credential
+ */
+export function marketplaceLabel(input: string): string {
+  const normalized = input.trim();
+  if (isLocalPath(normalized) && !normalized.startsWith("//"))
+    return normalized;
+  let url;
+  try {
+    url = new URL(normalized);
+  } catch {
+    return "the marketplace";
+  }
+  return url.protocol === "https:" || url.protocol === "http:"
+    ? `${url.protocol}//${url.host}${url.pathname}`
+    : "the marketplace";
+}
+
+/**
  * Validates a marketplace URL or local path
  * @param input - The marketplace URL or local path to validate
+ * @param entry - Which entry of the input it is, counting from one
  * @throws {Error} If the input is invalid
  */
-function validateMarketplaceInput(input: string): void {
+function validateMarketplaceInput(input: string, entry: number): void {
   const normalized = input.trim();
 
   if (!normalized) {
@@ -40,16 +95,17 @@ function validateMarketplaceInput(input: string): void {
     return;
   }
 
+  const name = `${marketplaceLabel(normalized)} (marketplace ${entry})`;
   // Validate as URL
   if (!MARKETPLACE_URL_REGEX.test(normalized)) {
-    throw new Error(`Invalid marketplace URL format: ${input}`);
+    throw new Error(`Invalid marketplace URL format: ${name}`);
   }
 
   // Additional check for valid URL structure
   try {
     new URL(normalized);
   } catch {
-    throw new Error(`Invalid marketplace URL: ${input}`);
+    throw new Error(`Invalid marketplace URL: ${name}`);
   }
 }
 
@@ -92,10 +148,12 @@ function parseMarketplaces(marketplaces?: string): string[] {
   return trimmed
     .split("\n")
     .map((entry) => entry.trim())
-    .filter((entry) => {
+    .filter((entry, index) => {
       if (entry.length === 0) return false;
 
-      validateMarketplaceInput(entry);
+      // Before anything can print it, including a message about the entry itself.
+      maskMarketplaceSecrets(entry);
+      validateMarketplaceInput(entry, index + 1);
       return true;
     });
 }
@@ -194,12 +252,12 @@ async function addMarketplace(
   claudeExecutable: string,
   marketplace: string,
 ): Promise<void> {
-  console.log(`Adding marketplace: ${marketplace}`);
+  console.log(`Adding marketplace: ${marketplaceLabel(marketplace)}`);
 
   return executeClaudeCommand(
     claudeExecutable,
     ["plugin", "marketplace", "add", marketplace],
-    `Failed to add marketplace '${marketplace}'`,
+    `Failed to add marketplace '${marketplaceLabel(marketplace)}'`,
   );
 }
 
@@ -226,7 +284,9 @@ export async function installPlugins(
     console.log(`Adding ${marketplaces.length} marketplace(s)...`);
     for (const marketplace of marketplaces) {
       await addMarketplace(resolvedExecutable, marketplace);
-      console.log(`✓ Successfully added marketplace: ${marketplace}`);
+      console.log(
+        `✓ Successfully added marketplace: ${marketplaceLabel(marketplace)}`,
+      );
     }
   } else {
     console.log("No marketplaces specified, skipping marketplace setup");
