@@ -160,10 +160,11 @@ export function redactSecrets(content: string): string {
     /AIza[A-Za-z0-9_-]{35,}/g,
     "[REDACTED_API_KEY]",
   );
-  // GitLab's tokens, whose part after the prefix is exactly 20 characters
+  // GitLab's tokens. The shortest kind is 20 characters after the prefix; the longer
+  // kinds, and the routable form, also hold a digit, which hyphen-joined words lack.
   content = content.replace(
     new RegExp(
-      `${BEFORE}(?:glpat|gldt|glrt|glsoat|glptt|gloas)-[A-Za-z0-9_-]{20}(?![A-Za-z0-9_-])`,
+      `${BEFORE}(?:glpat|gldt|glrt|glsoat|glptt|gloas)-(?:[A-Za-z0-9_-]{20}|(?=[A-Za-z0-9_.-]*\\d)[A-Za-z0-9_.-]{21,})(?![A-Za-z0-9_.-])`,
       "g",
     ),
     "[REDACTED_API_KEY]",

@@ -538,6 +538,9 @@ describe("redactSecrets: other vendors' keys", () => {
     ["AIza" + "e".repeat(35), "[REDACTED_API_KEY]"],
     ["AIza" + "e".repeat(35) + "MORE123", "[REDACTED_API_KEY]"],
     ["glpat-" + "f".repeat(20), "[REDACTED_API_KEY]"],
+    ["glptt-" + "a1b2c3d4e5".repeat(4), "[REDACTED_API_KEY]"],
+    ["gloas-" + "a1b2c3d4".repeat(8), "[REDACTED_API_KEY]"],
+    ["glpat-" + "f".repeat(20) + "1.abc.def", "[REDACTED_API_KEY]"],
     ["npm_" + "g".repeat(36), "[REDACTED_API_KEY]"],
     ["AccountKey=" + "h".repeat(86) + "==", "AccountKey=[REDACTED_API_KEY]"],
     [
