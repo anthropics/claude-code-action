@@ -391,9 +391,8 @@ describe("redactSecrets", () => {
     );
   });
 
-  it("should not redact sk- strings that are not sk-ant-", () => {
-    const content =
-      "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789 and sk-ant-short";
+  it("should not redact sk- strings that are no vendor's key", () => {
+    const content = "sk-local-run and sk-ant-short";
     expect(redactSecrets(content)).toBe(content);
   });
 
@@ -518,6 +517,62 @@ describe("redactSecrets", () => {
       "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0 " +
       "aGVsbG8gd29ybGQgdGhpcyBpcyBub3QgYSBqd3Q=";
     expect(redactSecrets(content)).toBe(content);
+  });
+});
+
+describe("redactSecrets: other vendors' keys", () => {
+  const cases: [string, string][] = [
+    ["sk-proj-" + "a".repeat(31) + "7", "[REDACTED_API_KEY]"],
+    ["sk-admin-" + "a".repeat(31) + "7", "[REDACTED_API_KEY]"],
+    ["rk_live_" + "c".repeat(24), "[REDACTED_API_KEY]"],
+    ["gldt-" + "f".repeat(19) + "2", "[REDACTED_API_KEY]"],
+    ["glsoat-" + "f".repeat(19) + "2", "[REDACTED_API_KEY]"],
+    ["xapp-1-A024-" + "k".repeat(16), "[REDACTED_SLACK_TOKEN]"],
+    ["xoxe-1-" + "k".repeat(16), "[REDACTED_SLACK_TOKEN]"],
+    [
+      "https://hooks.slack.com/workflows/T0000/B0000/" + "i".repeat(24),
+      "[REDACTED_SLACK_WEBHOOK]",
+    ],
+    ["sk-svcacct-" + "b".repeat(39) + "1", "[REDACTED_API_KEY]"],
+    ["sk_live_" + "c".repeat(24), "[REDACTED_API_KEY]"],
+    ["AIza" + "e".repeat(35), "[REDACTED_API_KEY]"],
+    ["AIza" + "e".repeat(35) + "MORE123", "[REDACTED_API_KEY]"],
+    ["glpat-" + "f".repeat(19) + "3", "[REDACTED_API_KEY]"],
+    ["npm_" + "g".repeat(36), "[REDACTED_API_KEY]"],
+    ["AccountKey=" + "h".repeat(40) + "==", "AccountKey=[REDACTED_API_KEY]"],
+    [
+      "https://hooks.slack.com/services/T0000/B0000/" + "i".repeat(24),
+      "[REDACTED_SLACK_WEBHOOK]",
+    ],
+  ];
+
+  for (const [secret, replacement] of cases) {
+    it(`redacts ${secret.slice(0, 12)}...`, () => {
+      expect(redactSecrets(`before ${secret} after`)).toBe(
+        `before ${replacement} after`,
+      );
+      expect(redactSecrets(`\u001b[31m${secret}`)).not.toContain(
+        secret.slice(-8),
+      );
+    });
+  }
+
+  it("leaves ordinary text alone", () => {
+    for (const text of [
+      "sk-proj-short",
+      "sk-local-" + "a".repeat(30),
+      "sk-proj-is-the-prefix-for-a-project-key",
+      "docs/glpat-rotation-runbook-notes.md",
+      "AIzaSyShort",
+      "pk_live_" + "p".repeat(24),
+      "the npm_config_cache variable",
+      "AccountKey=",
+      "https://hooks.slack.com/services/",
+      "Run `npm_lifecycle_event` and see src/sk_live_notes.md",
+      "the task_live_" + "q".repeat(22) + "_fixture",
+    ]) {
+      expect(redactSecrets(text)).toBe(text);
+    }
   });
 });
 

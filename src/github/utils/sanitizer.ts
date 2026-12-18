@@ -83,8 +83,7 @@ export function sanitizeContent(content: string): string {
 
 /**
  * Redact well-known credential formats (GitHub, Anthropic, AWS, Slack, JWTs, private
- * keys)
- * from arbitrary text. Callers don't need to know which vendor a value belongs to.
+ * keys, and other vendors' prefixed API keys) from arbitrary text. Callers don't need to know which vendor a value belongs to.
  *
  * Vendor-prefixed formats are matched without a leading word boundary: the
  * prefix already anchors them, and runtime output frequently puts a word
@@ -126,7 +125,7 @@ export function redactSecrets(content: string): string {
 
   // Slack tokens: xoxb-, xoxp-, xoxa-, xoxs-, xoxr-
   content = content.replace(
-    /xox[abpsr]-[A-Za-z0-9-]{10,}/g,
+    /xox[abepsr]-[A-Za-z0-9-]{10,}/g,
     "[REDACTED_SLACK_TOKEN]",
   );
 
@@ -135,6 +134,45 @@ export function redactSecrets(content: string): string {
   content = content.replace(
     /eyJ[A-Za-z0-9_-]{10,2000}\.eyJ[A-Za-z0-9_-]{10,4000}\.[A-Za-z0-9_-]{10,2000}\b/g,
     "[REDACTED_JWT]",
+  );
+
+  // Other vendors' keys, each anchored by its own prefix, a length that ordinary words
+  // don't reach, and a digit, which hyphen-joined words lack. Only formats whose prefix
+  // makes them unmistakable, so that ordinary output isn't redacted.
+  content = content.replace(
+    /sk-(?:proj|svcacct|admin)-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}/g,
+    "[REDACTED_API_KEY]",
+  );
+  // Stripe's secret and restricted keys, but not its publishable `pk_`, which ships to
+  // browsers. The prefix is short, so it needs a boundary before it.
+  content = content.replace(
+    /(?:\b|(?<=\\(?:[nrtbf"\\/]|u[0-9a-fA-F]{4}))|(?<=\[[0-9;]*m))(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}/g,
+    "[REDACTED_API_KEY]",
+  );
+  content = content.replace(
+    // A longer run of key characters is taken whole, rather than cut in the middle.
+    /AIza[A-Za-z0-9_-]{35,}/g,
+    "[REDACTED_API_KEY]",
+  );
+  content = content.replace(
+    /(?:glpat|gldt|glrt|glsoat|glptt|gloas)-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}/g,
+    "[REDACTED_API_KEY]",
+  );
+  content = content.replace(/npm_[A-Za-z0-9]{36,}/g, "[REDACTED_API_KEY]");
+  // Azure storage keys, which name themselves in a connection string
+  content = content.replace(
+    /(accountkey\s*[=:]\s*"?)[A-Za-z0-9+/=]{20,}/gi,
+    "$1[REDACTED_API_KEY]",
+  );
+  // A Slack incoming webhook, whose path is the whole credential
+  content = content.replace(
+    /(?:https?:\/\/)?hooks\.slack\.com\/(?:services|workflows)\/[A-Za-z0-9/+_-]{20,}/gi,
+    "[REDACTED_SLACK_WEBHOOK]",
+  );
+  // Slack app-level tokens, beside the bot, user and rotation ones above
+  content = content.replace(
+    /xapp-[A-Za-z0-9-]{10,}/g,
+    "[REDACTED_SLACK_TOKEN]",
   );
 
   return content;
