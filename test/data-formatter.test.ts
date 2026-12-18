@@ -2,6 +2,7 @@ import { expect, test, describe } from "bun:test";
 import {
   formatContext,
   formatBody,
+  formatTypedBody,
   formatComments,
   formatReviewComments,
   formatChangedFiles,
@@ -1112,6 +1113,28 @@ describe("formatReviewComments", () => {
   });
 });
 
+describe("formatTypedBody", () => {
+  test("points an image to its downloaded file, whatever its title was", () => {
+    const url =
+      "https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555";
+    const map = new Map([
+      [`${url} "Screenshot"`, "/tmp/a.png"],
+      [`not ${url}`, "/tmp/b.png"],
+      [`https://github.com ${url}`, "/tmp/c.png"],
+      [`https://github.com/user-attachments/files/1/a ${url}`, "/tmp/d.png"],
+      [`https://github.com/user-attachments/assets/1 ${url}`, "/tmp/e.png"],
+    ]);
+    expect(
+      formatTypedBody(
+        `do not delete https://github.com/user-attachments/files/1/a ![](${url})`,
+        map,
+      ),
+    ).toBe(
+      "do not delete https://github.com/user-attachments/files/1/a ![](/tmp/a.png)",
+    );
+  });
+});
+
 describe("formatChangedFiles", () => {
   test("formats changed files correctly", () => {
     const files: GitHubFile[] = [
@@ -1142,6 +1165,26 @@ describe("formatChangedFiles", () => {
 });
 
 describe("formatChangedFilesWithSHA", () => {
+  test("keeps each file on its own line and escapes characters that don't show", () => {
+    const file = { additions: 1, deletions: 0, changeType: "ADDED", sha: "s" };
+    const paths = [
+      "docs/a\nb\r\nc.md",
+      "src/<name>.ts",
+      "src/a\u200B\u{E0041}b.ts",
+      "app/[id]/caf\u00E9 (1) & 'x'.tsx",
+    ];
+    expect(
+      formatChangedFilesWithSHA(paths.map((path) => ({ ...file, path }))),
+    ).toBe(
+      [
+        "- docs/a\\u{a}b\\u{d}\\u{a}c.md (ADDED) +1/-0 SHA: s",
+        "- src/\\u{3c}name\\u{3e}.ts (ADDED) +1/-0 SHA: s",
+        "- src/a\\u{200b}\\u{e0041}b.ts (ADDED) +1/-0 SHA: s",
+        "- app/[id]/caf\u00E9 (1) & 'x'.tsx (ADDED) +1/-0 SHA: s",
+      ].join("\n"),
+    );
+  });
+
   test("formats changed files with SHA correctly", () => {
     const files: GitHubFileWithSHA[] = [
       {

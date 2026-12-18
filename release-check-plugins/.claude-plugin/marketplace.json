@@ -1,0 +1,13 @@
+{
+  "name": "release-check",
+  "owner": {
+    "name": "Release check"
+  },
+  "plugins": [
+    {
+      "name": "note",
+      "source": "./note",
+      "description": "Notes the directory that a session starts in"
+    }
+  ]
+}
