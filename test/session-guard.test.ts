@@ -4,34 +4,42 @@ import { execFileSync } from "child_process";
 import {
   appendFileSync,
   chmodSync,
+  copyFileSync,
   existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
-import { join, resolve } from "path";
+import { basename, dirname, join, resolve } from "path";
 import {
   actionDenyRules,
   clearSessionState,
   disableGitPrograms,
   hideGitTokens,
   mixHomeDenyRules,
+  pinLfsConfig,
+  pinOldLfsConfig,
   pinPushBranch,
   pinRestoredPaths,
   prepareGitForSession,
   snapshotSessionFiles,
   tokenFileDenyRules,
+  unpinLfsConfig,
 } from "../src/github/operations/session-guard";
+import { installedLfs } from "../src/github/operations/lfs-config";
 
 const KEYS = [
+  "PATH",
   "CLAUDE_ACTION_GIT_TOKEN",
   "GH_TOKEN",
   "RUNNER_TEMP",
@@ -40,6 +48,7 @@ const KEYS = [
   "GITHUB_OUTPUT",
   "GITHUB_PATH",
   "GITHUB_STEP_SUMMARY",
+  "GITHUB_WORKSPACE",
   "HOME",
   "XDG_CONFIG_HOME",
   "MIX_ARCHIVES",
@@ -48,6 +57,8 @@ const KEYS = [
   "XDG_DATA_HOME",
   "GIT_CONFIG_GLOBAL",
   "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_NOSYSTEM",
   "GIT_CONFIG_KEY_0",
   "GIT_CONFIG_VALUE_0",
   "GIT_CONFIG_KEY_1",
@@ -75,12 +86,23 @@ describe("session guard", () => {
   let warningSpy: any;
   let saved: Record<string, string | undefined>;
 
+  // A Git LFS that tells its version, and otherwise asks git for a login
+  const installLfs = (version: string) => {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const script = `#!/bin/sh\n[ "$1" = version ] || exec_=1\nif [ -n "$exec_" ]; then git credential fill; else echo 'git-lfs/${version} (GitHub; linux)'; fi\n`;
+    writeFileSync(join(bin, "git-lfs"), script, { mode: 0o755 });
+    process.env.PATH = `${bin}:${saved.PATH}`;
+  };
+
   const warnings = (): string[] =>
     warningSpy.mock.calls.map((call: any[]) => call[0]);
 
   beforeEach(() => {
     saved = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));
-    KEYS.forEach((key) => delete process.env[key]);
+    KEYS.forEach((key) => key !== "PATH" && delete process.env[key]);
+    // The machine's config can set safe.bareRepository.
+    process.env.GIT_CONFIG_NOSYSTEM = "1";
     dir = mkdtempSync(join(tmpdir(), "session-guard-"));
     cwd = process.cwd();
     mkdirSync(join(dir, "home"));
@@ -524,10 +546,378 @@ describe("session guard", () => {
       expect(process.env.GIT_CONFIG_VALUE_0).toBe("someone");
     });
 
-    test("warns if it can't set the repository's config", () => {
-      writeFileSync(join(dir, "repo/.git/config.lock"), "");
+    const effective = (key: string) => git("config", "--get", key).trim();
+
+    test("outranks files that the config includes, whatever their place", () => {
+      const included = join(dir, "included");
+      writeFileSync(included, "[core]\n\tfsmonitor = ./x\n\thooksPath = y\n");
+      git("config", "--local", "include.path", included);
+      prepareGitForSession({ hooks: true });
+      expect(effective("core.fsmonitor")).toBe("false");
+      expect(effective("core.hooksPath")).toBe("/dev/null");
+      expect(process.env.GIT_CONFIG_COUNT).toBeUndefined();
+      expect(() => git("config", "core.hooksPath", ".husky/_")).not.toThrow();
+    });
+
+    test("outranks config for the worktree", () => {
+      git("config", "extensions.worktreeConfig", "true");
+      git("config", "--worktree", "core.fsmonitor", "./x");
+      prepareGitForSession({ hooks: false });
+      expect(effective("core.fsmonitor")).toBe("false");
+      expect(warnings()).toEqual([]);
+    });
+
+    test("outranks a file that counts only on another branch", () => {
+      const included = join(dir, "included");
+      writeFileSync(included, "[core]\n\tfsmonitor = ./x\n");
+      git("config", "--local", "includeIf.onbranch:other.path", included);
+      prepareGitForSession({ hooks: false });
+      git("symbolic-ref", "HEAD", "refs/heads/other");
+      expect(effective("core.fsmonitor")).toBe("false");
+    });
+
+    test("leaves one value, so that a command can change it", () => {
+      git("config", "core.hooksPath", ".husky/_");
+      prepareGitForSession({ hooks: true });
+      expect(local("core.hooksPath")).toBe("/dev/null");
+      expect(() => git("config", "core.hooksPath", ".husky/_")).not.toThrow();
+    });
+
+    test("warns if something outranks it everywhere", () => {
+      process.env.GIT_CONFIG_PARAMETERS = "'core.fsmonitor'='./x'";
       prepareGitForSession({ hooks: false });
       expect(warnings().join(" ")).toContain("Could not set core.fsmonitor");
+    });
+
+    test("puts everything back if a change for the session fails", () => {
+      const before = readFileSync(".git/config", "utf8");
+      expect(() =>
+        snapshotSessionFiles(() => {
+          prepareGitForSession({ hooks: true });
+          throw new Error("failed");
+        }),
+      ).toThrow("failed");
+      // No session ran that could have changed them
+      expect(warnings()).toEqual([]);
+      expect(readFileSync(".git/config", "utf8")).toBe(before);
+    });
+
+    test("runs no program from the config while it sets that", () => {
+      const ran = join(dir, "ran");
+      const included = join(dir, "included");
+      writeFileSync(included, `[core]\n\tfsmonitor = "touch '${ran}' #"\n`);
+      writeFileSync("file", "x");
+      git("add", "file");
+      git("config", "--local", "include.path", included);
+      process.env.GITHUB_ACTION_PATH = dir;
+      disableGitPrograms({ hooks: false });
+      prepareGitForSession({ hooks: false });
+      git("status");
+      expect(existsSync(ran)).toBe(false);
+    });
+
+    describe("pinLfsConfig", () => {
+      const commitLfsConfig = (text: string) => {
+        writeFileSync(".lfsconfig", text);
+        git("add", ".lfsconfig");
+        const user = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+        git(...user, "commit", "-qm", "x", "--no-gpg-sign");
+        return git("rev-parse", "HEAD").trim();
+      };
+
+      afterEach(() => clearSessionState());
+
+      test("uses the server of the given branch, before and in the session", () => {
+        const base = commitLfsConfig("[lfs]\n\turl = https://base.example/l\n");
+        commitLfsConfig("[lfs]\n\turl = https://pr.example/l\n");
+        disableGitPrograms({ hooks: true });
+        pinLfsConfig(base);
+        expect(effective("lfs.url")).toBe("https://base.example/l");
+        expect(effective("lfs.pushurl")).toBe("https://base.example/l");
+        const restore = snapshotSessionFiles(() =>
+          prepareGitForSession({ hooks: true }),
+        );
+        expect(process.env.GIT_CONFIG_COUNT).toBeUndefined();
+        expect(effective("lfs.url")).toBe("https://base.example/l");
+        restore();
+        expect(local("lfs.url")).toBe("");
+        expect(warnings()).toEqual([]);
+      });
+
+      test.each([
+        ["https://x-access-token:secret@example.com/o/r.git"],
+        ["https://x-access-token:secret@example.com/o/r"],
+      ])("falls back on origin, without its token (%s)", (url) => {
+        git("remote", "add", "origin", url);
+        const base = commitLfsConfig("[lfs]\n\tfetchexclude = a\n");
+        disableGitPrograms({ hooks: true });
+        pinLfsConfig(base);
+        const server = "https://x-access-token@example.com/o/r.git/info/lfs";
+        expect(effective("lfs.url")).toBe(server);
+        expect(effective("lfs.pushurl")).toBe(server);
+      });
+
+      test("doesn't leave out files that the branch doesn't", () => {
+        const base = commitLfsConfig("[lfs]\n\tfetchinclude = a\n");
+        commitLfsConfig(
+          "[lfs]\n\tfetchexclude = *\n\tfetchinclude = b\n\tskipdownloaderrors = true\n",
+        );
+        disableGitPrograms({ hooks: true });
+        pinLfsConfig(base);
+        prepareGitForSession({ hooks: true });
+        expect(effective("lfs.fetchexclude")).toBe("");
+        expect(effective("lfs.fetchinclude")).toBe("a");
+        expect(effective("lfs.skipdownloaderrors")).toBe("false");
+      });
+
+      test("is only in the environment until the plugins are installed", () => {
+        const base = commitLfsConfig("[lfs]\n\turl = https://base.example/l\n");
+        disableGitPrograms({ hooks: true });
+        const count = process.env.GIT_CONFIG_COUNT;
+        pinLfsConfig(base);
+        unpinLfsConfig();
+        expect(process.env.GIT_CONFIG_COUNT).toBe(count);
+        expect(JSON.stringify(process.env)).not.toContain("base.example");
+        expect(effective("core.fsmonitor")).toBe("false");
+        prepareGitForSession({ hooks: true });
+        expect(effective("lfs.url")).toBe("https://base.example/l");
+      });
+
+      test("doesn't outlast the files that action.yml deletes", () => {
+        process.env.GITHUB_ACTION_PATH = join(dir, "action");
+        const base = commitLfsConfig("[lfs]\n\turl = https://base.example/l\n");
+        disableGitPrograms({ hooks: true });
+        pinLfsConfig(base);
+        prepareGitForSession({ hooks: true });
+        const file = git("config", "include.path").trim();
+        expect(basename(file)).toMatch(/^\.lfs-settings-.+$/);
+        rmSync(file);
+        expect(() => effective("lfs.url")).toThrow();
+      });
+
+      test("keeps a password from the workflow's server in a file Claude can't read", () => {
+        process.env.GITHUB_ACTION_PATH = join(dir, "action");
+        git("config", "--global", "lfs.url", "https://u:secret@lfs.example/l");
+        const base = commitLfsConfig("[lfs]\n\turl = https://base.example/l\n");
+        disableGitPrograms({ hooks: true });
+        pinLfsConfig(base);
+        prepareGitForSession({ hooks: true });
+        expect(effective("lfs.url")).toBe("https://u:secret@lfs.example/l");
+        expect(effective("lfs.pushurl")).toBe("https://u:secret@lfs.example/l");
+        expect(readFileSync(".git/config", "utf8")).not.toContain("secret");
+      });
+
+      test("leaves out a server whose URL has a line break", () => {
+        git("remote", "add", "origin", "https://example.com/o/r.git");
+        const base = commitLfsConfig(
+          "[lfs]\n\turl = http://x%0Ahost=a@b.example/l\n",
+        );
+        disableGitPrograms({ hooks: true });
+        pinLfsConfig(base);
+        expect(effective("lfs.url")).toBe(
+          "https://example.com/o/r.git/info/lfs",
+        );
+      });
+
+      test.each([
+        ["3.6.1", true, ""],
+        ["3.6.0", true, "https://now.example/l"],
+        ["3.6.0", false, "https://committed.example/l"],
+      ])(
+        "keeps the server that Git LFS %s uses now (.lfsconfig on disk: %p)",
+        (version, isOnDisk, expected) => {
+          git("remote", "add", "origin", "https://example.com/o/r.git");
+          commitLfsConfig("[lfs]\n\turl = https://committed.example/l\n");
+          git("config", "-f", ".lfsconfig", "lfs.url", "https://now.example/l");
+          if (!isOnDisk) rmSync(".lfsconfig");
+          installLfs(version);
+          pinOldLfsConfig();
+          const restore = snapshotSessionFiles(() =>
+            prepareGitForSession({ hooks: true }),
+          );
+          expect(git("config", "--default", "", "lfs.url").trim()).toBe(
+            expected,
+          );
+          restore();
+        },
+      );
+
+      test.each(["action", "repo/action"])(
+        "puts its file beside the action's own (%s)",
+        (action) => {
+          process.env.GITHUB_ACTION_PATH = join(dir, action);
+          process.env.RUNNER_TEMP = join(dir, "temp");
+          mkdirSync(process.env.RUNNER_TEMP);
+          pinLfsConfig(
+            commitLfsConfig("[lfs]\n\turl = https://base.example/l\n"),
+          );
+          const restore = snapshotSessionFiles(() =>
+            prepareGitForSession({ hooks: true }),
+          );
+          // Commands in a sandbox can write to this directory.
+          expect(readdirSync(process.env.RUNNER_TEMP)).toEqual([]);
+          const file = git("config", "include.path").trim();
+          expect(dirname(file)).toBe(join(dir, action, "scripts"));
+          expect(statSync(file).mode & 0o777).toBe(0o600);
+          expect(git("config", "lfs.url")).toBe("https://base.example/l\n");
+          restore();
+          expect(existsSync(file)).toBe(false);
+        },
+      );
+
+      test("uses the repository's config if the action's directory can't have the file", () => {
+        process.env.GITHUB_ACTION_PATH = join(dir, "action");
+        writeFileSync(join(dir, "action"), "");
+        const base = commitLfsConfig(
+          "[lfs]\n\turl = https://u:secret@base.example/l\n",
+        );
+        pinLfsConfig(base);
+        const restore = snapshotSessionFiles(() =>
+          prepareGitForSession({ hooks: true }),
+        );
+        const local = () =>
+          git("config", "--local", "--default", "", "lfs.url").trim();
+        // Without the password, because Claude can read this file
+        expect(local()).toBe("https://u@base.example/l");
+        restore();
+        expect(local()).toBe("");
+      });
+
+      test.each([
+        ["in the workspace", () => join(process.cwd(), "tools")],
+        ["elsewhere in the job's workspace", () => join(dir, "job", "tools")],
+        ["by a relative name", () => "tools"],
+        ["through a link", () => join(dir, "link")],
+        ["by an empty name", () => ""],
+        ["as a link into the workspace", () => join(dir, "linked")],
+        ["as a link in a directory that is one", () => join(dir, "both")],
+        ["through a link and ..", () => `${resolve("up")}/../../bin2`],
+      ])("doesn't run a Git LFS that PATH has %s", (_, entry) => {
+        process.env.GITHUB_WORKSPACE = join(dir, "job");
+        const ran = join(dir, "ran");
+        const script = `#!/bin/sh\n: > '${ran}'\necho git-lfs/3.8.1\n`;
+        mkdirSync(join(dir, "job", "tools"), { recursive: true });
+        mkdirSync("tools");
+        for (const place of [".", "tools", join(dir, "job", "tools")]) {
+          writeFileSync(join(place, "git-lfs"), script, { mode: 0o755 });
+        }
+        symlinkSync(resolve("tools"), join(dir, "link"));
+        mkdirSync("links");
+        symlinkSync("/bin/sh", join("links", "git-lfs"));
+        writeFileSync(join("links", "version"), script);
+        symlinkSync(resolve("links"), join(dir, "both"));
+        mkdirSync("a/b", { recursive: true });
+        symlinkSync("a/b", "up");
+        mkdirSync("bin2");
+        writeFileSync(join("bin2", "git-lfs"), script, { mode: 0o755 });
+        mkdirSync(join(dir, "linked"));
+        symlinkSync(resolve("tools/git-lfs"), join(dir, "linked", "git-lfs"));
+        // Without one before it
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        symlinkSync(Bun.which("git")!, join(bin, "git"));
+        for (const path of [`${bin}:${entry()}`, `${entry()}:${bin}`]) {
+          process.env.PATH = path;
+          expect(installedLfs()).toBe("old");
+        }
+        expect(existsSync(ran)).toBe(false);
+      });
+
+      test.each([
+        ["git-lfs filter-process", "current"],
+        ["git lfs filter-process", "current"],
+        ["BIN/git-lfs filter-process", "current"],
+        ['"BIN/a b/git-lfs" filter-process', "current"],
+        ["'BIN/a b/git-lfs' filter-process", "current"],
+        ["BIN/old filter-process", "old"],
+        ["BIN/missing filter-process", "old"],
+        ["./git-lfs filter-process", "old"],
+        ["REPO/git-lfs filter-process", "old"],
+        ["env X=1 git-lfs filter-process", "old"],
+      ] as const)("takes git's config into account (%s)", (text, expected) => {
+        installLfs("3.4.1");
+        const bin = join(dir, "bin");
+        copyFileSync(join(bin, "git-lfs"), join(bin, "old"));
+        installLfs("3.8.1");
+        mkdirSync(join(bin, "a b"));
+        copyFileSync(join(bin, "git-lfs"), join(bin, "a b", "git-lfs"));
+        copyFileSync(join(bin, "git-lfs"), "git-lfs");
+        const command = text.replace("BIN", bin).replace("REPO", process.cwd());
+        for (const key of ["filter.lfs.process", "filter.lfs.smudge"]) {
+          git("config", key, command);
+          expect(installedLfs()).toBe(expected);
+          git("config", "--unset", key);
+        }
+      });
+
+      test("gives Git LFS no PATH that a pull request can supply", () => {
+        installLfs("3.8.1");
+        const bin = join(dir, "bin");
+        const log = join(dir, "path");
+        const script = `#!/bin/sh\necho "$PATH" > '${log}'\necho git-lfs/3.8.1\n`;
+        writeFileSync(join(bin, "git-lfs"), script, { mode: 0o755 });
+        mkdirSync(join(dir, "own-git"));
+        writeFileSync("git", "");
+        symlinkSync(resolve("git"), join(dir, "own-git", "git"));
+        process.env.PATH = `:tools:${process.cwd()}:${bin}/../x:${join(dir, "own-git")}:${bin}:/missing`;
+        expect(installedLfs()).toBe("current");
+        expect(readFileSync(log, "utf8")).toBe(`${bin}:/missing\n`);
+      });
+
+      test("finds an old Git LFS behind a current one", () => {
+        installLfs("3.4.1");
+        renameSync(join(dir, "bin"), join(dir, "old"));
+        installLfs("3.8.1");
+        expect(installedLfs()).toBe("current");
+        process.env.GITHUB_WORKSPACE = "/missing";
+        expect(installedLfs()).toBe("current");
+        process.env.PATH = `${process.env.PATH}:${join(dir, "old")}`;
+        expect(installedLfs()).toBe("old");
+      });
+
+      test.each([
+        ["2.13.3", "old"],
+        ["3.6.0", "old"],
+        ["3.6.1", "current"],
+        ["3.10.0", "current"],
+        ["4.0.0", "current"],
+        ["x", "old"],
+      ] as const)("tells whether Git LFS %s is %s", (version, expected) => {
+        installLfs(version);
+        // Entries that can't be used don't matter, nor does a directory with that name.
+        mkdirSync("tools/git-lfs", { recursive: true });
+        writeFileSync("file", "");
+        const others = [resolve("tools"), resolve("file", "bin"), "/missing"];
+        process.env.PATH = [...others, process.env.PATH].join(":");
+        expect(installedLfs()).toBe(expected);
+      });
+
+      test("leaves out other values with a line break", () => {
+        git("remote", "add", "origin", "https://example.com/o/r.git");
+        const base = commitLfsConfig(
+          '[lfs]\n\tfetchinclude = "a\\nb"\n\tfetchexclude = "50%0A4"\n',
+        );
+        pinLfsConfig(base);
+        expect(effective("lfs.fetchinclude")).toBe("");
+        expect(effective("lfs.fetchexclude")).toBe("50%0A4");
+      });
+
+      test("doesn't stop an old Git LFS's run in a bare repository", () => {
+        git("init", "-q", "--bare", join(dir, "bare"));
+        process.chdir(join(dir, "bare"));
+        installLfs("3.4.1");
+        expect(() => pinOldLfsConfig()).not.toThrow();
+      });
+
+      test("keeps what the workflow set", () => {
+        git("remote", "add", "origin", "https://example.com/o/r.git");
+        git("config", "lfs.url", "https://workflow.example/l");
+        const base = commitLfsConfig("[lfs]\n\turl = https://base.example/l\n");
+        disableGitPrograms({ hooks: true });
+        pinLfsConfig(base);
+        expect(effective("lfs.url")).toBe("https://workflow.example/l");
+        expect(effective("lfs.pushurl")).toBe("https://workflow.example/l");
+      });
     });
   });
 
@@ -703,6 +1093,7 @@ describe("session guard", () => {
       process.env.GITHUB_ACTION_PATH = "/runner/_actions/o/a/v1 [x]";
       expect(actionDenyRules()).toEqual([
         "Edit(//runner/_actions/o/a/v1 \\[x\\]/**)",
+        "Read(//runner/_actions/o/a/v1 \\[x\\]/scripts/.lfs-settings-*)",
       ]);
     });
 
@@ -716,6 +1107,8 @@ describe("session guard", () => {
           `Edit(/${scripts}/.git-repo)`,
           `Edit(/${scripts}/.restored-paths)`,
           `Edit(/${scripts}/.lfs-config)`,
+          `Edit(/${scripts}/.lfs-settings-*)`,
+          `Read(/${scripts}/.lfs-settings-*)`,
         ]);
       }
     });
@@ -818,6 +1211,7 @@ describe("session guard", () => {
       });
 
     beforeEach(() => {
+      installLfs("3.8.1");
       git("remote", "add", "origin", TOKEN_URL);
       git(
         "config",
@@ -866,6 +1260,186 @@ describe("session guard", () => {
       hideGitTokens("the-token", "https://example.com:8443");
       expect(config()).not.toContain("the-token");
       expect(warnings()).toHaveLength(1);
+    });
+
+    const ask = (program: string, ...args: string[]) =>
+      execFileSync(program, args, {
+        encoding: "utf8",
+        input:
+          "protocol=https\nhost=example.com:8443\nusername=x-access-token\n\n",
+        stdio: ["pipe", "pipe", "ignore"],
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" },
+      });
+    const askAsLfs = () => ask("git", "lfs", "pull");
+    const TOKEN = "password=the-token\n";
+    const SERVER = "https://example.com:8443/o/r.git/info/lfs";
+
+    test.each(["2.13.3", "3.4.1", "3.6.0", "unknown"])(
+      "gives Git LFS %s nothing unless git's config has it use the token's server",
+      (version) => {
+        installLfs(version);
+        hideGitTokens("the-token", "https://example.com:8443");
+        expect(askAsLfs).toThrow();
+        writeFileSync(".lfsconfig", `[lfs]\n\turl = ${SERVER}\n`);
+        expect(askAsLfs).toThrow();
+        git("config", "lfs.url", SERVER);
+        expect(askAsLfs).toThrow();
+        for (const other of [
+          "https://other.example/l",
+          "https://example.com:8443.other.example/l",
+          "https://example.com:8443@other.example/l",
+          "https://other.example/a@example.com:8443/l",
+          "https://other.example?@example.com:8443/l",
+          "https://example.com:8443/o/r.git",
+          "https://example.com:8443/o/r/info/lfs?x",
+          "https://example.com:8443/o/r/a/b",
+          "https://exampleXcom:8443/o/r.git",
+        ]) {
+          git("config", "lfs.pushurl", other);
+          expect(askAsLfs).toThrow();
+        }
+        for (const url of [
+          SERVER,
+          SERVER.replace("//", "//x-access-token@"),
+          SERVER.replace("//example", "//me@Example"),
+        ]) {
+          git("config", "lfs.pushurl", url);
+          expect(askAsLfs()).toContain(TOKEN);
+        }
+      },
+    );
+
+    test.each(["3.6.1", "3.10.0", "4.0.0"])(
+      "gives Git LFS %s the token",
+      (version) => {
+        installLfs(version);
+        hideGitTokens("the-token", "https://example.com:8443");
+        expect(askAsLfs()).toContain(TOKEN);
+      },
+    );
+
+    test("gives an old Git LFS nothing from the action's own helper either", () => {
+      const script = join(dir, ".git-credential-gh-token");
+      const answer = "echo username=x-access-token\necho password=$GH_TOKEN";
+      writeFileSync(script, `#!/bin/sh\n${answer}\n`, { mode: 0o755 });
+      git(
+        "remote",
+        "set-url",
+        "origin",
+        "https://x-access-token@example.com:8443/o/r.git",
+      );
+      git("config", "--global", "--unset", "credential.helper");
+      const key = "credential.https://example.com:8443.helper";
+      git("config", key, `!'${script}'`);
+      process.env.GH_TOKEN = "the-token";
+      installLfs("3.4.1");
+      const restore = snapshotSessionFiles(() =>
+        hideGitTokens("the-token", "https://example.com:8443"),
+      );
+      expect(askAsLfs).toThrow();
+      git("config", "lfs.url", SERVER);
+      git("config", "lfs.pushurl", SERVER);
+      expect(askAsLfs()).toContain(TOKEN);
+      restore();
+      expect(git("config", key).trim()).toBe(`!'${script}'`);
+      expect(askAsLfs()).toContain(TOKEN);
+    });
+
+    test("pins the server for an old Git LFS that the session installs", () => {
+      const git_ = Bun.which("git")!;
+      const path = process.env.PATH;
+      const tools = join(dir, "tools");
+      mkdirSync(tools);
+      for (const name of ["sh", "grep", "tr", "ps"]) {
+        symlinkSync(Bun.which(name)!, join(tools, name));
+      }
+      writeFileSync(
+        join(tools, "git"),
+        `#!/bin/sh\n[ "$1" != lfs ] || exit 1\nexec '${git_}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      process.env.PATH = tools;
+      pinOldLfsConfig();
+      hideGitTokens("the-token", "https://example.com:8443");
+      process.env.PATH = path;
+      const restore = snapshotSessionFiles(() =>
+        prepareGitForSession({ hooks: true }),
+      );
+      installLfs("3.4.1");
+      try {
+        expect(askAsLfs()).toContain(TOKEN);
+        git("init", "-q", "other");
+        process.chdir("other");
+        expect(askAsLfs).toThrow();
+        process.chdir("..");
+      } finally {
+        restore();
+        clearSessionState();
+      }
+    });
+
+    test("gives git itself the token beside an old Git LFS", async () => {
+      installLfs("3.4.1");
+      const program = Bun.which("git")!;
+      // Programs in the workspace aren't used to find out who asks.
+      mkdirSync("tools");
+      for (const name of ["grep", "tr", "ps", "git-lfs"]) {
+        writeFileSync(join("tools", name), "#!/bin/sh\nexit 1\n", {
+          mode: 0o755,
+        });
+      }
+      process.env.PATH = `${resolve("tools")}:${process.env.PATH}`;
+      const logins: string[] = [];
+      const forge = Bun.serve({
+        port: 0,
+        fetch(request) {
+          const header = request.headers.get("authorization") ?? " ";
+          // The first request has the URL's name only.
+          const login = atob(header.split(" ")[1]!).match(/.+:.+/)?.[0];
+          if (login) logins.push(login);
+          return new Response("", {
+            status: login ? 404 : 401,
+            headers: { "www-authenticate": 'Basic realm="x"' },
+          });
+        },
+      });
+      try {
+        const url = `http://x-access-token:the-token@localhost:${forge.port}/o/r.git`;
+        git("remote", "set-url", "origin", url);
+        hideGitTokens("the-token", `http://localhost:${forge.port}`);
+        await Bun.spawn([program, "ls-remote", "origin"], {
+          stdout: "ignore",
+          stderr: "ignore",
+          env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+        }).exited;
+        expect(logins).toEqual(["x-access-token:the-token"]);
+      } finally {
+        forge.stop(true);
+      }
+    });
+
+    test("lets an old Git LFS sign in for the repository", () => {
+      installLfs("3.4.1");
+      pinOldLfsConfig();
+      expect(warnings()).toEqual([]);
+      writeFileSync(".gitattributes", "*.bin filter=lfs\n");
+      git("add", ".gitattributes");
+      pinOldLfsConfig();
+      expect(warnings()).toHaveLength(1);
+      hideGitTokens("the-token", "https://example.com:8443");
+      const restore = snapshotSessionFiles(() =>
+        prepareGitForSession({ hooks: true }),
+      );
+      try {
+        expect(askAsLfs()).toContain(TOKEN);
+        git("init", "-q", "other");
+        process.chdir("other");
+        expect(askAsLfs).toThrow();
+      } finally {
+        process.chdir(join(dir, "repo"));
+        restore();
+        clearSessionState();
+      }
     });
 
     describe("with the header of actions/checkout", () => {
@@ -929,16 +1503,84 @@ describe("session guard", () => {
         const restore = snapshotSessionFiles(hide);
         expect(
           git("config", "--file", shared!, "--get-all", helperKey),
-        ).toContain("git-credentials-session.config");
+        ).toContain("git-credentials-session-");
         // It didn't have the header, so its credentials stay
         expect(readFileSync(other!, "utf8")).toBe(otherBefore);
         git("config", "--file", shared!, "core.worktree", "/moved");
+        // Git would hang on this, so it must not be what undoes the change
+        git("config", "--file", shared!, "include.path", join(dir, "fifo"));
+        execFileSync("mkfifo", [join(dir, "fifo")]);
         restore();
         expect(readFileSync(shared!, "utf8")).not.toContain("helper");
         expect(readFileSync(shared!, "utf8")).toContain("/moved");
         expect(readFileSync(shared!, "utf8")).toContain(
           before.trim().slice(0, 20),
         );
+      });
+
+      test("keeps what git added to the section in a submodule's config", () => {
+        const module = join(dir, "repo", ".git", "modules", "lib");
+        git("init", "-q", "--bare", module);
+        const config = join(module, "config");
+        git("config", "--file", config, "includeIf.gitdir:/x.path", file);
+        const restore = snapshotSessionFiles(hide);
+        const key = "credential.https://example.com:8443.useHttpPath";
+        git("config", "--file", config, key, "true");
+        restore();
+        expect(git("config", "--file", config, key).trim()).toBe("true");
+        expect(readFileSync(config, "utf8")).not.toContain("helper");
+      });
+
+      test("takes out the helpers that a killed run left", () => {
+        const module = join(dir, "repo", ".git", "modules", "lib");
+        git("init", "-q", "--bare", module);
+        const config = join(module, "config");
+        git("config", "--file", config, "includeIf.gitdir:/x.path", file);
+        const before = readFileSync(config, "utf8");
+        snapshotSessionFiles(hide); // Without what undoes it
+        for (const path of [config, ".git/config"]) {
+          const content = readFileSync(path, "utf8");
+          expect(content).toContain("git-credentials-session-");
+        }
+        snapshotSessionFiles();
+        expect(readFileSync(config, "utf8")).toBe(before);
+        expect(readFileSync(".git/config", "utf8")).not.toContain(
+          "git-credentials-session-",
+        );
+      });
+
+      test("restores a submodule's config that the session replaced", () => {
+        const module = join(dir, "repo", ".git", "modules", "lib");
+        git("init", "-q", "--bare", module);
+        const config = join(module, "config");
+        git("config", "--file", config, "includeIf.gitdir:/x.path", file);
+        const before = readFileSync(config, "utf8");
+        const restore = snapshotSessionFiles(hide);
+        const other = join(dir, "other");
+        writeFileSync(other, "other");
+        rmSync(config);
+        symlinkSync(other, config);
+        restore();
+        expect(lstatSync(config).isSymbolicLink()).toBe(false);
+        expect(readFileSync(config, "utf8")).toBe(before);
+        expect(readFileSync(other, "utf8")).toBe("other");
+        expect(warnings().join(" ")).toContain("a submodule's git config");
+      });
+
+      test("doesn't follow a link in place of a submodule's directory", () => {
+        const module = join(dir, "repo", ".git", "modules", "lib");
+        git("init", "-q", "--bare", module);
+        const config = join(module, "config");
+        git("config", "--file", config, "includeIf.gitdir:/x.path", file);
+        const restore = snapshotSessionFiles(hide);
+        const other = join(dir, "elsewhere");
+        mkdirSync(other);
+        writeFileSync(join(other, "config"), "other");
+        rmSync(module, { recursive: true });
+        symlinkSync(other, module);
+        restore();
+        expect(readFileSync(join(other, "config"), "utf8")).toBe("other");
+        expect(warnings().join(" ")).toContain("a submodule's git config");
       });
 
       test("doesn't use the token of a submodule here", () => {
@@ -964,10 +1606,11 @@ describe("session guard", () => {
       test("keeps the token out of the environment, in a file for the session", () => {
         const restore = snapshotSessionFiles(hide);
         expect(JSON.stringify(process.env)).not.toContain("checkout-token");
-        const tokenFile = join(
-          process.env.RUNNER_TEMP!,
-          "git-credentials-session.config",
+        const names = readdirSync(dir).filter((name) =>
+          name.startsWith("git-credentials-session-"),
         );
+        expect(names).toHaveLength(1);
+        const tokenFile = join(dir, names[0]!);
         expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
         // As action.yml does after a killed run
         rmSync(tokenFile);
@@ -984,19 +1627,16 @@ describe("session guard", () => {
         expect(fill("")).toContain("password=checkout-token\n");
       });
 
-      test("leaves the helper that the action set for the server", () => {
+      test("uses checkout's token even if the action set a helper", () => {
         const key = "credential.https://example.com:8443.helper";
         git("config", key, "!f() { echo username=x; echo password=own; }; f");
-        hideGitTokens("the-token", "https://example.com:8443", {
-          hasOwnHelper: true,
-        });
-        expect(() => git("config", "--get", KEY)).toThrow();
-        expect(git("config", "--local", "--get-all", key)).not.toContain(
-          "CLAUDE_ACTION",
-        );
-        expect(git("config", "--local", "--get-all", key)).not.toContain(
-          "git-credentials",
-        );
+        const before = git("config", "--local", "--get-all", key);
+        const restore = snapshotSessionFiles(hide);
+        for (const username of ["username=x-access-token\n", ""]) {
+          expect(fill(username)).toContain("password=checkout-token\n");
+        }
+        restore();
+        expect(git("config", "--local", "--get-all", key)).toBe(before);
       });
 
       test("replaces a helper that an earlier step left", () => {
