@@ -1260,4 +1260,69 @@ describe("downloadCommentImages", () => {
       "Found 1 image(s) in issue_comment 1001",
     );
   });
+
+  test("should not reuse a file name for images in different comments", async () => {
+    const mockOctokit = createMockOctokit();
+    const imageUrl1 = assetUrl(GUID_1);
+    const imageUrl2 = assetUrl(GUID_2);
+
+    // The system time is frozen in beforeEach, so both downloads land in
+    // the same millisecond. Numbering within each comment would give both
+    // files the same name and the second write would replace the first.
+    // @ts-expect-error Mock implementation doesn't match full type signature
+    mockOctokit.rest.issues.getComment = jest
+      .fn()
+      .mockImplementation(async ({ comment_id }: { comment_id: number }) =>
+        comment_id === 111
+          ? {
+              data: {
+                body: `First: ![one](${imageUrl1})`,
+                body_html: `<img src="${signedUrlFor(GUID_1, ".png")}">`,
+              },
+            }
+          : {
+              data: {
+                body: `Second: ![two](${imageUrl2})`,
+                body_html: `<img src="${signedUrlFor(GUID_2, ".png")}">`,
+              },
+            },
+      );
+
+    fetchSpy = spyOn(global, "fetch").mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => new ArrayBuffer(8),
+    } as Response);
+
+    const comments: CommentWithImages[] = [
+      {
+        type: "issue_comment",
+        id: "111",
+        body: `First: ![one](${imageUrl1})`,
+      },
+      {
+        type: "issue_comment",
+        id: "222",
+        body: `Second: ![two](${imageUrl2})`,
+      },
+    ];
+
+    const result = await downloadCommentImages(
+      mockOctokit,
+      "owner",
+      "repo",
+      comments,
+    );
+
+    expect(result.size).toBe(2);
+    expect(result.get(imageUrl1)).toBe(
+      "/tmp/github-images/image-1704067200000-0.png",
+    );
+    expect(result.get(imageUrl2)).toBe(
+      "/tmp/github-images/image-1704067200000-1.png",
+    );
+    const writtenPaths = fsWriteFileSpy.mock.calls.map(
+      (call: unknown[]) => call[0],
+    );
+    expect(new Set(writtenPaths).size).toBe(2);
+  });
 });
