@@ -242,12 +242,19 @@ function isSafe(command: string, locate: Locate): boolean {
       locate(resolve(path)).length === 0
     );
   };
-  // One with a dot could name a file in the repository's root. A colon after one letter
-  // is a Windows drive's.
+  // Any other word could name a file in the repository's root, also as an option's value
+  // or right after its letter. A colon after one letter is a Windows drive's. What has a
+  // space or a semicolon could be a command.
   const namesNoFileInside = (arg: string): boolean =>
-    arg
-      .split(/[=,]|(?<!(?:^|[=,])[a-z]):/i)
-      .every((part) => /^[\w%-]*$/.test(part) || isOutside(part));
+    /^[\w./:=%@+,-]*$/.test(arg) &&
+    arg.split(/[=,]|(?<!(?:^|[=,])[a-z]):/i).every(
+      (part, index) =>
+        /^(%\w|-?\d*)$/.test(part) ||
+        (index === 0 && /^-(-[\w-]*|\w?(%\w|\d*))$/.test(part)) ||
+        // A directory above the checkout has the pull request's files in it too.
+        (isOutside(part) &&
+          !isInside(realPath(process.cwd()), realPath(resolve(part)))),
+    );
 
   return !!parsePipeline(command)?.every(([program = "", ...args]) => {
     const name = basename(program);
@@ -259,11 +266,8 @@ function isSafe(command: string, locate: Locate): boolean {
       const [script, ...rest] = args;
       return isOutside(script) && rest.every(namesNoFileInside);
     }
-    // Another word could be a file that it runs.
-    const isFlag = (arg: string) => /^(-.*|%\w|\d+)$/.test(arg);
     return (
       !isInPath &&
-      args.every((arg) => isFlag(arg) || isOutside(arg)) &&
       ![program, ...args].some(
         (word) =>
           RUNS_OTHER_CODE.test(basename(word)) ||
@@ -368,7 +372,7 @@ export function refuseGitProgramsInCheckout(): void {
   );
   if (unsafe.size > 0) {
     throw new Error(
-      `Git's config in this job could run programs from the checkout (${[...unsafe].join(", ")}), which a pull request from an author without write access could replace. Set each of these to the full path of a program outside the checkout, such as a script in RUNNER_TEMP, or unset it in this job. See docs/security.md in anthropics/claude-code-action.`,
+      `Git's config in this job could run programs from the checkout (${[...unsafe].join(", ")}), which a pull request from an author without write access could replace. Set each of these to the full path of a program outside the checkout, such as a script in RUNNER_TEMP, without arguments that could name a file, or unset it in this job. See docs/security.md in anthropics/claude-code-action.`,
     );
   }
 }
