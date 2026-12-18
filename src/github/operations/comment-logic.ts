@@ -68,6 +68,55 @@ export function ensureProperlyEncodedUrl(url: string): string | null {
   }
 }
 
+// GitHub rejects issue and PR comment bodies longer than this with a 422.
+export const MAX_COMMENT_BODY_LENGTH = 65536;
+
+const TRUNCATION_NOTICE =
+  "\n\n*[Comment truncated to fit GitHub's 65536 character limit]*\n\n";
+
+/**
+ * Fit the finished comment into GitHub's comment body limit. The prefix,
+ * which holds the header and links, is kept whole. The comment text keeps
+ * its start and its end, since the start usually holds the task list and
+ * the end holds Claude's conclusion, and the middle is dropped behind a
+ * notice. Without this, a progress comment that is already close to the
+ * limit makes the final update fail, and the comment is left showing that
+ * Claude is still working.
+ */
+function fitCommentBody(prefix: string, bodyContent: string): string {
+  const body = prefix + bodyContent;
+  if (body.length <= MAX_COMMENT_BODY_LENGTH) {
+    return body;
+  }
+
+  const available =
+    MAX_COMMENT_BODY_LENGTH - prefix.length - TRUNCATION_NOTICE.length;
+  if (available <= 0) {
+    // The prefix alone is over the limit, which happens when a long error
+    // message is embedded in it. Keep its start, where the header and links
+    // are, and drop the rest.
+    const keep = MAX_COMMENT_BODY_LENGTH - TRUNCATION_NOTICE.length;
+    let head = prefix.slice(0, keep);
+    if (/[\uD800-\uDBFF]$/.test(head)) {
+      head = head.slice(0, -1);
+    }
+    return head + TRUNCATION_NOTICE;
+  }
+
+  const headLength = Math.ceil(available / 2);
+  const tailLength = available - headLength;
+  let head = bodyContent.slice(0, headLength);
+  let tail = bodyContent.slice(bodyContent.length - tailLength);
+  // Do not split a surrogate pair at either cut.
+  if (/[\uD800-\uDBFF]$/.test(head)) {
+    head = head.slice(0, -1);
+  }
+  if (/^[\uDC00-\uDFFF]/.test(tail)) {
+    tail = tail.slice(1);
+  }
+  return prefix + head + TRUNCATION_NOTICE + tail;
+}
+
 export function updateCommentBody(input: CommentUpdateInput): string {
   const originalBody = input.currentBody;
   const {
@@ -200,8 +249,7 @@ export function updateCommentBody(input: CommentUpdateInput): string {
   // Remove any existing duration info at the bottom
   bodyContent = bodyContent.replace(/\n*---\n*Duration: [0-9]+m? [0-9]+s/g, "");
 
-  // Add the cleaned body content
-  newBody += bodyContent;
-
-  return newBody.trim();
+  // Add the cleaned body content, truncated if the finished comment would
+  // exceed GitHub's comment body limit
+  return fitCommentBody(newBody, bodyContent).trim();
 }
