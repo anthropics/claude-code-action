@@ -568,6 +568,13 @@ describe("redactSecrets: other vendors' keys", () => {
     });
   }
 
+  it("redacts one with no digit before a full stop", () => {
+    const secret = "glpat-" + "f".repeat(20);
+    expect(redactSecrets(`the token is ${secret}.`)).toBe(
+      "the token is [REDACTED_API_KEY].",
+    );
+  });
+
   it("leaves ordinary text alone", () => {
     for (const text of [
       "sk-proj-short",
