@@ -72,6 +72,7 @@ import {
 import { validateBranchName } from "../github/operations/branch";
 import type { BranchInfo } from "../github/operations/branch";
 import { collectActionInputsPresence } from "./collect-inputs";
+import { INLINE_COMMENT_BUFFER_PATH } from "../mcp/inline-comment-buffer";
 import { postBufferedInlineComments } from "./post-buffered-inline-comments";
 import { updateCommentLink } from "./update-comment-link";
 import { formatTurnsFromData } from "./format-turns";
@@ -413,6 +414,8 @@ async function run() {
     process.env.INPUT_ACTION_INPUTS_PRESENT = actionInputsPresent;
     process.env.CLAUDE_CODE_ACTION = "1";
     process.env.DETAILED_PERMISSION_MESSAGES = "1";
+    // For a workflow that starts the inline comment server from its own MCP config
+    process.env.INLINE_COMMENT_BUFFER_PATH = INLINE_COMMENT_BUFFER_PATH;
 
     // When workload identity federation is configured, fetch the GitHub OIDC
     // identity token and expose it to the CLI before validating auth env vars.
