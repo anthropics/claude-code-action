@@ -683,6 +683,69 @@ describe("formatReviewComments", () => {
     expect(result).not.toContain("```diff");
   });
 
+  test("shows the whole line range of a multi-line review comment", () => {
+    const reviewData = {
+      nodes: [
+        {
+          id: "review1",
+          databaseId: "300001",
+          author: { login: "reviewer1" },
+          body: "",
+          bodyHTML: rendered(""),
+          state: "COMMENTED",
+          submittedAt: "2023-01-01T00:00:00Z",
+          comments: {
+            nodes: [
+              {
+                id: "comment1",
+                databaseId: "200001",
+                body: "This whole block can go",
+                bodyHTML: rendered("This whole block can go"),
+                author: { login: "reviewer1" },
+                createdAt: "2023-01-01T00:00:00Z",
+                path: "src/index.ts",
+                line: 15,
+                startLine: 10,
+              },
+              {
+                id: "comment2",
+                databaseId: "200002",
+                body: "Single line",
+                bodyHTML: rendered("Single line"),
+                author: { login: "reviewer1" },
+                createdAt: "2023-01-01T00:00:00Z",
+                path: "src/index.ts",
+                line: 42,
+                startLine: null,
+              },
+              {
+                id: "comment3",
+                databaseId: "200003",
+                body: "Range of one line",
+                bodyHTML: rendered("Range of one line"),
+                author: { login: "reviewer1" },
+                createdAt: "2023-01-01T00:00:00Z",
+                path: "src/index.ts",
+                line: 50,
+                startLine: 50,
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const result = formatReviewComments(reviewData);
+
+    expect(result).toContain(
+      "[Comment on src/index.ts:10-15]: This whole block can go",
+    );
+    expect(result).toContain("[Comment on src/index.ts:42]: Single line");
+    expect(result).toContain(
+      "[Comment on src/index.ts:50]: Range of one line",
+    );
+  });
+
   test("formats review with only body (no comments) correctly", () => {
     const reviewData = {
       nodes: [
