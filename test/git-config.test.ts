@@ -6,6 +6,7 @@ import { join } from "path";
 import {
   configureGitAuth,
   replaceCheckoutCredentials,
+  restoreOriginUrl,
 } from "../src/github/operations/git-config";
 import { GITHUB_SERVER_URL } from "../src/github/api/config";
 import { createMockAutomationContext } from "./mockContext";
@@ -105,6 +106,7 @@ describe("git-config", () => {
   });
 
   afterEach(() => {
+    restoreOriginUrl();
     process.chdir(originalCwd);
     rmSync(tempDir, { recursive: true, force: true });
     consoleLogSpy?.mockRestore();
@@ -260,6 +262,83 @@ describe("git-config", () => {
       expect(remoteUrl()).toBe(
         `https://x-access-token:test-token@${SERVER.host}/test-owner/test-repo.git`,
       );
+    });
+  });
+
+  describe("restoreOriginUrl (#2158)", () => {
+    test("restores the exact pre-action origin URL without .git suffix after token rewrite", async () => {
+      const checkoutUrl = `https://${SERVER.host}/test-owner/test-repo`;
+      git(["remote", "set-url", "origin", checkoutUrl]);
+
+      await replaceCheckoutCredentials(
+        "test-token",
+        createMockAutomationContext(),
+      );
+      expect(remoteUrl()).toBe(
+        `https://x-access-token:test-token@${SERVER.host}/test-owner/test-repo.git`,
+      );
+
+      restoreOriginUrl();
+      expect(gitConfigGetAll("remote.origin.url")).toBe(checkoutUrl);
+    });
+
+    test("restores the exact pre-action origin URL after credential-helper rewrite", async () => {
+      process.env.ALLOWED_NON_WRITE_USERS = "someone";
+      const checkoutUrl = `https://${SERVER.host}/test-owner/test-repo`;
+      git(["remote", "set-url", "origin", checkoutUrl]);
+
+      await replaceCheckoutCredentials(
+        "helper-token",
+        createMockAutomationContext(),
+      );
+      expect(remoteUrl()).toBe(
+        `https://x-access-token@${SERVER.host}/test-owner/test-repo.git`,
+      );
+
+      restoreOriginUrl();
+      expect(gitConfigGetAll("remote.origin.url")).toBe(checkoutUrl);
+    });
+
+    test("preserves the original URL if replaceCheckoutCredentials is called more than once", async () => {
+      const checkoutUrl = `https://${SERVER.host}/test-owner/test-repo`;
+      git(["remote", "set-url", "origin", checkoutUrl]);
+
+      await replaceCheckoutCredentials(
+        "first-token",
+        createMockAutomationContext(),
+      );
+      await replaceCheckoutCredentials(
+        "second-token",
+        createMockAutomationContext(),
+      );
+
+      restoreOriginUrl();
+      expect(gitConfigGetAll("remote.origin.url")).toBe(checkoutUrl);
+    });
+
+    test("leaves origin untouched when replaceCheckoutCredentials was never called", () => {
+      const customUrl = `https://${SERVER.host}/custom/repo`;
+      git(["remote", "set-url", "origin", customUrl]);
+
+      restoreOriginUrl();
+      expect(gitConfigGetAll("remote.origin.url")).toBe(customUrl);
+    });
+
+    test("is idempotent when called multiple times", async () => {
+      const checkoutUrl = `https://${SERVER.host}/test-owner/test-repo`;
+      git(["remote", "set-url", "origin", checkoutUrl]);
+
+      await configureGitAuth("test-token", createMockAutomationContext(), {
+        login: "claude[bot]",
+        id: 42,
+      });
+
+      restoreOriginUrl();
+      expect(gitConfigGetAll("remote.origin.url")).toBe(checkoutUrl);
+
+      // Subsequent calls do not fail or alter origin
+      restoreOriginUrl();
+      expect(gitConfigGetAll("remote.origin.url")).toBe(checkoutUrl);
     });
   });
 
