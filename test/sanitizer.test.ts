@@ -391,9 +391,8 @@ describe("redactSecrets", () => {
     );
   });
 
-  it("should not redact sk- strings that are not sk-ant-", () => {
-    const content =
-      "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789 and sk-ant-short";
+  it("should not redact sk- strings that are no vendor's key", () => {
+    const content = "sk-local-run and sk-ant-short";
     expect(redactSecrets(content)).toBe(content);
   });
 
@@ -521,6 +520,86 @@ describe("redactSecrets", () => {
   });
 });
 
+describe("redactSecrets: other vendors' keys", () => {
+  const cases: [string, string][] = [
+    ["sk-proj-" + "a".repeat(31) + "7", "[REDACTED_API_KEY]"],
+    ["sk-admin-" + "a".repeat(31) + "7", "[REDACTED_API_KEY]"],
+    ["rk_live_" + "c".repeat(24), "[REDACTED_API_KEY]"],
+    ["gldt-" + "f".repeat(20), "[REDACTED_API_KEY]"],
+    ["glsoat-" + "f".repeat(20), "[REDACTED_API_KEY]"],
+    ["xapp-1-A024" + "k".repeat(16), "[REDACTED_SLACK_TOKEN]"],
+    ["xoxe-1-" + "k".repeat(16), "[REDACTED_SLACK_TOKEN]"],
+    [
+      "https://hooks.slack.com/workflows/T0000/B0000/" + "i".repeat(24),
+      "[REDACTED_SLACK_WEBHOOK]",
+    ],
+    ["sk-svcacct-" + "b".repeat(39) + "1", "[REDACTED_API_KEY]"],
+    ["sk_live_" + "c".repeat(24), "[REDACTED_API_KEY]"],
+    ["AIza" + "e".repeat(35), "[REDACTED_API_KEY]"],
+    ["AIza" + "e".repeat(35) + "MORE123", "[REDACTED_API_KEY]"],
+    ["glpat-" + "f".repeat(20), "[REDACTED_API_KEY]"],
+    ["glptt-" + "a1b2c3d4e5".repeat(4), "[REDACTED_API_KEY]"],
+    ["gloas-" + "a1b2c3d4".repeat(8), "[REDACTED_API_KEY]"],
+    ["glpat-" + "f".repeat(20) + "1.abc.def", "[REDACTED_API_KEY]"],
+    ["npm_" + "g".repeat(36), "[REDACTED_API_KEY]"],
+    ["AccountKey=" + "h".repeat(86) + "==", "AccountKey=[REDACTED_API_KEY]"],
+    [
+      '"accountKey": "' + "h".repeat(86) + '=="',
+      '"accountKey": "[REDACTED_API_KEY]"',
+    ],
+    [
+      "https://hooks.slack.com/triggers/T0000/123456/" + "i".repeat(24),
+      "[REDACTED_SLACK_WEBHOOK]",
+    ],
+    [
+      "https://hooks.slack.com/services/T0000/B0000/" + "i".repeat(24),
+      "[REDACTED_SLACK_WEBHOOK]",
+    ],
+  ];
+
+  for (const [secret, replacement] of cases) {
+    it(`redacts ${secret.slice(0, 12)}...`, () => {
+      expect(redactSecrets(`before ${secret} after`)).toBe(
+        `before ${replacement} after`,
+      );
+      expect(redactSecrets(`\u001b[31m${secret}`)).not.toContain(
+        secret.slice(-8),
+      );
+    });
+  }
+
+  it("redacts one with no digit before a full stop", () => {
+    const secret = "glpat-" + "f".repeat(20);
+    expect(redactSecrets(`the token is ${secret}.`)).toBe(
+      "the token is [REDACTED_API_KEY].",
+    );
+  });
+
+  it("leaves ordinary text alone", () => {
+    for (const text of [
+      "sk-proj-short",
+      "sk-local-" + "a".repeat(30),
+      "sk-proj-is-the-prefix-for-a-project-key",
+      "docs/glpat-rotation-runbook-notes.md",
+      "task-admin-dashboard-v2-migration-plan-2026",
+      "risk-proj-" + "a".repeat(24) + "1",
+      "linuxapp-deployment-prod-cluster",
+      "nginxapp-7d9f8b6c5-abcde",
+      "accountKey: storageAccountPrimaryKeyValue",
+      "accountKey = StorageSharedKeyCredential",
+      "AIzaSyShort",
+      "pk_live_" + "p".repeat(24),
+      "the npm_config_cache variable",
+      "AccountKey=",
+      "https://hooks.slack.com/services/",
+      "Run `npm_lifecycle_event` and see src/sk_live_notes.md",
+      "the task_live_" + "q".repeat(22) + "_fixture",
+    ]) {
+      expect(redactSecrets(text)).toBe(text);
+    }
+  });
+});
+
 describe("sanitizeContent with token redaction", () => {
   it("should only redact GitHub tokens from inbound content", () => {
     const content =
@@ -586,5 +665,24 @@ describe("outbound comment sanitization and redaction", () => {
     expect(sanitizedAndRedacted).toContain("[REDACTED_ANTHROPIC_KEY]");
     expect(sanitizedAndRedacted).toContain("[REDACTED_SLACK_TOKEN]");
     expect(sanitizedAndRedacted).toContain("[REDACTED_GITHUB_TOKEN]");
+  });
+
+  describe("redactSecrets: a private key cut short", () => {
+    it("redacts one whose header lines name a cipher", () => {
+      const cut =
+        "-----BEGIN RSA PRIVATE KEY-----\n" +
+        "Proc-Type: 4,ENCRYPTED\n" +
+        "DEK-Info: AES-128-CBC,ABCDEF0123456789ABCDEF0123456789\n\n" +
+        "MIIEowIBAAKCAQEA" +
+        "Q".repeat(60);
+
+      expect(redactSecrets(`log ${cut}`)).toBe("log [REDACTED_PRIVATE_KEY]");
+    });
+
+    it("leaves a mention of one alone", () => {
+      const text =
+        "-----BEGIN RSA PRIVATE KEY----- is what an encrypted key starts with";
+      expect(redactSecrets(text)).toBe(text);
+    });
   });
 });
