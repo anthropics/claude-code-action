@@ -117,9 +117,10 @@ export function redactSecrets(content: string): string {
       return isKey ? "[REDACTED_PRIVATE_KEY]" : text;
     },
   );
-  // One that was cut short, as far as there are lines of base64
+  // One that was cut short, as far as there are lines of base64. An encrypted key names
+  // its cipher in header lines first, so those are taken as part of it.
   content = content.replace(
-    /-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----(?:[^A-Za-z0-9+/=]{0,40}(?:\d{1,6}[^A-Za-z0-9+/=]{1,10})?[A-Za-z0-9+/=]{16,})+/g,
+    /-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----(?:[ \t]*\r?\n[A-Za-z][A-Za-z0-9-]{0,30}: [^\r\n]{0,200}){0,8}(?:[^A-Za-z0-9+/=]{0,40}(?:\d{1,6}[^A-Za-z0-9+/=]{1,10})?[A-Za-z0-9+/=]{16,})+/g,
     "[REDACTED_PRIVATE_KEY]",
   );
 
@@ -136,17 +137,22 @@ export function redactSecrets(content: string): string {
     "[REDACTED_JWT]",
   );
 
-  // Other vendors' keys, each anchored by its own prefix, a length that ordinary words
-  // don't reach, and a digit, which hyphen-joined words lack. Only formats whose prefix
-  // makes them unmistakable, so that ordinary output isn't redacted.
+  // Other vendors' keys, each anchored by its own prefix and by the shape the vendor
+  // issues, so that ordinary words and names aren't redacted. A prefix that can end a
+  // longer word also needs a boundary before it, which a JSON escape or an ANSI colour
+  // code satisfies, as runtime output puts those against a value.
+  const BEFORE = String.raw`(?:\b|(?<=\\(?:[nrtbf"\\/]|u[0-9a-fA-F]{4}))|(?<=\[[0-9;]*m))`;
   content = content.replace(
-    /sk-(?:proj|svcacct|admin)-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}/g,
+    new RegExp(
+      `${BEFORE}sk-(?:proj|svcacct|admin)-(?=[A-Za-z0-9_-]*\\d)[A-Za-z0-9_-]{24,}`,
+      "g",
+    ),
     "[REDACTED_API_KEY]",
   );
   // Stripe's secret and restricted keys, but not its publishable `pk_`, which ships to
-  // browsers. The prefix is short, so it needs a boundary before it.
+  // browsers.
   content = content.replace(
-    /(?:\b|(?<=\\(?:[nrtbf"\\/]|u[0-9a-fA-F]{4}))|(?<=\[[0-9;]*m))(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}/g,
+    new RegExp(`${BEFORE}(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}`, "g"),
     "[REDACTED_API_KEY]",
   );
   content = content.replace(
@@ -154,24 +160,30 @@ export function redactSecrets(content: string): string {
     /AIza[A-Za-z0-9_-]{35,}/g,
     "[REDACTED_API_KEY]",
   );
+  // GitLab's tokens, whose part after the prefix is exactly 20 characters
   content = content.replace(
-    /(?:glpat|gldt|glrt|glsoat|glptt|gloas)-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}/g,
+    new RegExp(
+      `${BEFORE}(?:glpat|gldt|glrt|glsoat|glptt|gloas)-[A-Za-z0-9_-]{20}(?![A-Za-z0-9_-])`,
+      "g",
+    ),
     "[REDACTED_API_KEY]",
   );
   content = content.replace(/npm_[A-Za-z0-9]{36,}/g, "[REDACTED_API_KEY]");
-  // Azure storage keys, which name themselves in a connection string
+  // Azure storage keys, which name themselves in a connection string or a JSON
+  // property. The value is as long as the keys Azure issues, so that an identifier of
+  // the same name isn't taken for one.
   content = content.replace(
-    /(accountkey\s*[=:]\s*"?)[A-Za-z0-9+/=]{20,}/gi,
+    /(accountkey\\?["']?\s*[=:]\s*\\?["']?)[A-Za-z0-9+/]{60,}={0,2}/gi,
     "$1[REDACTED_API_KEY]",
   );
-  // A Slack incoming webhook, whose path is the whole credential
+  // A Slack webhook, whose path is the whole credential
   content = content.replace(
-    /(?:https?:\/\/)?hooks\.slack\.com\/(?:services|workflows)\/[A-Za-z0-9/+_-]{20,}/gi,
+    /(?:https?:\/\/)?hooks\.slack\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9/+_-]{20,}/gi,
     "[REDACTED_SLACK_WEBHOOK]",
   );
   // Slack app-level tokens, beside the bot, user and rotation ones above
   content = content.replace(
-    /xapp-[A-Za-z0-9-]{10,}/g,
+    new RegExp(`${BEFORE}xapp-\\d-[A-Za-z0-9-]{10,}`, "g"),
     "[REDACTED_SLACK_TOKEN]",
   );
 

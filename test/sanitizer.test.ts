@@ -525,9 +525,9 @@ describe("redactSecrets: other vendors' keys", () => {
     ["sk-proj-" + "a".repeat(31) + "7", "[REDACTED_API_KEY]"],
     ["sk-admin-" + "a".repeat(31) + "7", "[REDACTED_API_KEY]"],
     ["rk_live_" + "c".repeat(24), "[REDACTED_API_KEY]"],
-    ["gldt-" + "f".repeat(19) + "2", "[REDACTED_API_KEY]"],
-    ["glsoat-" + "f".repeat(19) + "2", "[REDACTED_API_KEY]"],
-    ["xapp-1-A024-" + "k".repeat(16), "[REDACTED_SLACK_TOKEN]"],
+    ["gldt-" + "f".repeat(20), "[REDACTED_API_KEY]"],
+    ["glsoat-" + "f".repeat(20), "[REDACTED_API_KEY]"],
+    ["xapp-1-A024" + "k".repeat(16), "[REDACTED_SLACK_TOKEN]"],
     ["xoxe-1-" + "k".repeat(16), "[REDACTED_SLACK_TOKEN]"],
     [
       "https://hooks.slack.com/workflows/T0000/B0000/" + "i".repeat(24),
@@ -537,9 +537,17 @@ describe("redactSecrets: other vendors' keys", () => {
     ["sk_live_" + "c".repeat(24), "[REDACTED_API_KEY]"],
     ["AIza" + "e".repeat(35), "[REDACTED_API_KEY]"],
     ["AIza" + "e".repeat(35) + "MORE123", "[REDACTED_API_KEY]"],
-    ["glpat-" + "f".repeat(19) + "3", "[REDACTED_API_KEY]"],
+    ["glpat-" + "f".repeat(20), "[REDACTED_API_KEY]"],
     ["npm_" + "g".repeat(36), "[REDACTED_API_KEY]"],
-    ["AccountKey=" + "h".repeat(40) + "==", "AccountKey=[REDACTED_API_KEY]"],
+    ["AccountKey=" + "h".repeat(86) + "==", "AccountKey=[REDACTED_API_KEY]"],
+    [
+      '"accountKey": "' + "h".repeat(86) + '=="',
+      '"accountKey": "[REDACTED_API_KEY]"',
+    ],
+    [
+      "https://hooks.slack.com/triggers/T0000/123456/" + "i".repeat(24),
+      "[REDACTED_SLACK_WEBHOOK]",
+    ],
     [
       "https://hooks.slack.com/services/T0000/B0000/" + "i".repeat(24),
       "[REDACTED_SLACK_WEBHOOK]",
@@ -563,6 +571,12 @@ describe("redactSecrets: other vendors' keys", () => {
       "sk-local-" + "a".repeat(30),
       "sk-proj-is-the-prefix-for-a-project-key",
       "docs/glpat-rotation-runbook-notes.md",
+      "task-admin-dashboard-v2-migration-plan-2026",
+      "risk-proj-" + "a".repeat(24) + "1",
+      "linuxapp-deployment-prod-cluster",
+      "nginxapp-7d9f8b6c5-abcde",
+      "accountKey: storageAccountPrimaryKeyValue",
+      "accountKey = StorageSharedKeyCredential",
       "AIzaSyShort",
       "pk_live_" + "p".repeat(24),
       "the npm_config_cache variable",
@@ -641,5 +655,24 @@ describe("outbound comment sanitization and redaction", () => {
     expect(sanitizedAndRedacted).toContain("[REDACTED_ANTHROPIC_KEY]");
     expect(sanitizedAndRedacted).toContain("[REDACTED_SLACK_TOKEN]");
     expect(sanitizedAndRedacted).toContain("[REDACTED_GITHUB_TOKEN]");
+  });
+
+  describe("redactSecrets: a private key cut short", () => {
+    it("redacts one whose header lines name a cipher", () => {
+      const cut =
+        "-----BEGIN RSA PRIVATE KEY-----\n" +
+        "Proc-Type: 4,ENCRYPTED\n" +
+        "DEK-Info: AES-128-CBC,ABCDEF0123456789ABCDEF0123456789\n\n" +
+        "MIIEowIBAAKCAQEA" +
+        "Q".repeat(60);
+
+      expect(redactSecrets(`log ${cut}`)).toBe("log [REDACTED_PRIVATE_KEY]");
+    });
+
+    it("leaves a mention of one alone", () => {
+      const text =
+        "-----BEGIN RSA PRIVATE KEY----- is what an encrypted key starts with";
+      expect(redactSecrets(text)).toBe(text);
+    });
   });
 });
