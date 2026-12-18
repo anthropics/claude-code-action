@@ -126,7 +126,14 @@ export function formatReviewComments(
             imageUrlMap,
           );
 
-          let formatted = `  [Comment on ${comment.path}:${comment.line || "?"}]: ${body}`;
+          // line is the end of the range a multi-line comment covers, so
+          // show the whole range when the comment starts on an earlier line.
+          const startLine = comment.startLine;
+          const location =
+            startLine && comment.line && startLine < comment.line
+              ? `${startLine}-${comment.line}`
+              : `${comment.line || "?"}`;
+          let formatted = `  [Comment on ${comment.path}:${location}]: ${body}`;
 
           // The diff hunk is the code the comment was left on. Without it the
           // comment arrives without the context it was written against.

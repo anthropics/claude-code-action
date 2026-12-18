@@ -28,6 +28,9 @@ export type GitHubComment = {
 export type GitHubReviewComment = GitHubComment & {
   path: string;
   line: number | null;
+  // First line of the range a multi-line comment covers. line is the last
+  // line of the range, and the only line of a single-line comment.
+  startLine?: number | null;
   diffHunk?: string | null;
 };
 
