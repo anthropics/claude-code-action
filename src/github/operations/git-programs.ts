@@ -231,10 +231,11 @@ function parsePipeline(command: string): string[][] | undefined {
  */
 function isSafe(command: string, locate: Locate): boolean {
   if (command === "") return true;
+  // Git for Windows runs commands in a shell that has /c/ for C:/.
+  const toNative = (word: string): string =>
+    sep === "\\" ? word.replace(/^\/([a-z])(?:\/|$)/i, "$1:/") : word;
   const isOutside = (word = ""): boolean => {
-    // Git for Windows runs commands in a shell that has /c/ for C:/.
-    const path =
-      sep === "\\" ? word.replace(/^\/([a-z])(?=\/|$)/i, "$1:") : word;
+    const path = toNative(word);
     // ".." goes up from where a link leads.
     return (
       isAbsolute(path) &&
@@ -253,7 +254,10 @@ function isSafe(command: string, locate: Locate): boolean {
         (index === 0 && /^-(-[\w-]*|\w?(%\w|\d*))$/.test(part)) ||
         // A directory above the checkout has the pull request's files in it too.
         (isOutside(part) &&
-          !isInside(realPath(process.cwd()), realPath(resolve(part)))),
+          !isInside(
+            realPath(process.cwd()),
+            realPath(resolve(toNative(part))),
+          )),
     );
 
   return !!parsePipeline(command)?.every(([program = "", ...args]) => {
