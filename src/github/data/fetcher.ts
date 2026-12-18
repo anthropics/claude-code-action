@@ -22,6 +22,7 @@ import type {
 } from "../types";
 import type { CommentWithImages } from "../utils/image-downloader";
 import { downloadCommentImages } from "../utils/image-downloader";
+import { readTypedText, type TypedText } from "../utils/typed-request";
 import { retryWithBackoff } from "../../utils/retry";
 import {
   parseActorFilter,
@@ -249,6 +250,25 @@ export function extractOriginalBody(
 }
 
 /**
+ * Extracts the text that can hold the request: the comment or review that
+ * triggered the run or, for an issue or pull request event, the body.
+ */
+export function extractRequestText(
+  context: ParsedGitHubContext,
+): string | undefined {
+  if (
+    isIssueCommentEvent(context) ||
+    isPullRequestReviewCommentEvent(context)
+  ) {
+    return context.payload.comment.body;
+  } else if (isPullRequestReviewEvent(context)) {
+    return context.payload.review.body ?? undefined;
+  }
+
+  return extractOriginalBody(context) ?? undefined;
+}
+
+/**
  * Filters comments to only include those that existed in their final state before the trigger time.
  * This prevents malicious actors from editing comments after the trigger to inject harmful content.
  *
@@ -386,6 +406,9 @@ type FetchDataParams = {
   triggerTime?: string;
   originalTitle?: string;
   originalBody?: string | null;
+  /** The text that can hold the request, as typed. */
+  requestText?: string;
+  triggerPhrase?: string;
   includeCommentsByActor?: string;
   excludeCommentsByActor?: string;
 };
@@ -402,6 +425,8 @@ export type FetchDataResult = {
   reviewData: { nodes: GitHubReview[] } | null;
   imageUrlMap: Map<string, string>;
   triggerDisplayName?: string | null;
+  /** The text that can hold the request. */
+  typedText?: TypedText;
 };
 
 export async function fetchGitHubData({
@@ -413,6 +438,8 @@ export async function fetchGitHubData({
   triggerTime,
   originalTitle,
   originalBody,
+  requestText,
+  triggerPhrase = "",
   includeCommentsByActor,
   excludeCommentsByActor,
 }: FetchDataParams): Promise<FetchDataResult> {
@@ -666,6 +693,11 @@ export async function fetchGitHubData({
     reviewData,
     imageUrlMap,
     triggerDisplayName,
+    typedText: requestText
+      ? await readTypedText(requestText, triggerPhrase, (text) =>
+          renderMarkdown(octokits, text, repository),
+        )
+      : undefined,
   };
 }
 
@@ -690,7 +722,7 @@ async function renderMarkdown(
   } catch (error) {
     const status = (error as { status?: number }).status;
     console.warn(
-      `GitHub couldn't render a body${status ? ` (HTTP ${status})` : ""}`,
+      `GitHub couldn't render a text${status ? ` (HTTP ${status})` : ""}`,
     );
     return undefined;
   }

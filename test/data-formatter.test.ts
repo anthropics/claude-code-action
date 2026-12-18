@@ -2,6 +2,7 @@ import { expect, test, describe } from "bun:test";
 import {
   formatContext,
   formatBody,
+  formatTypedText,
   formatComments,
   formatReviewComments,
   formatChangedFiles,
@@ -1112,6 +1113,141 @@ describe("formatReviewComments", () => {
   });
 });
 
+describe("formatTypedText", () => {
+  const format = (
+    text: string,
+    {
+      isShown = false,
+      isTyped = true,
+      images = {},
+    }: {
+      isShown?: boolean;
+      isTyped?: boolean;
+      images?: Record<string, string>;
+    } = {},
+  ) =>
+    formatTypedText(
+      text,
+      isTyped
+        ? {
+            isRendered: true,
+            isShown,
+            hasRequest: true,
+            request: undefined,
+            quotedMentions: [],
+          }
+        : undefined,
+      "@claude",
+      new Map(Object.entries(images)),
+    );
+  const IMAGE =
+    "https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555";
+
+  test("keeps text as typed if the page shows all of it", () => {
+    const text = "Hi <b>\n@claude fix:\n    a\n      b";
+    expect(format(text, { isShown: true })).toBe(text);
+  });
+
+  test("names the local copies of images", () => {
+    for (const isShown of [true, false]) {
+      expect(
+        format(`![](${IMAGE}) @claude see ![a](${IMAGE})`, {
+          isShown,
+          images: { [IMAGE]: "/tmp/a.png" },
+        }),
+      ).toBe("![](/tmp/a.png) @claude see ![a](/tmp/a.png)");
+    }
+  });
+
+  test.each([
+    ['@claude add `<input placeholder="Email">` ![a](b.png) <!-- c -->'],
+    ["> Delete it.\n> <!-- title='\n\n@claude please don't do this"],
+    ["> a\n> <!--\n\n@Claude don't\n\n> --> b"],
+  ])("keeps the words after the phrase if it doesn't (%j)", (text) => {
+    expect(format(text)).toEndWith(text.slice(text.search(/@claude/i)));
+  });
+
+  test("takes known hidden forms out of what comes before the phrase", () => {
+    expect(format("a <!-- b -->c\r\n@claude <!-- d -->\r\ne")).toBe(
+      "a c\n@claude <!-- d -->\ne",
+    );
+    expect(format("a <!-- b -->c")).toBe("a c");
+  });
+
+  test("takes out a hidden form that goes on past the phrase", () => {
+    for (const hidden of [
+      "<!-- one, cc @claude -->",
+      "![one @claude](b)",
+      '<b title="one @claude">',
+    ]) {
+      expect(format(`> a ${hidden}\n\n@claude don't`)).not.toContain("one");
+      expect(format(`> a ${hidden}\n\n@claude don't`)).toEndWith(
+        "@claude don't",
+      );
+    }
+  });
+
+  test("doesn't stop at a phrase that is in a quote or a word", () => {
+    for (const first of [
+      "> a <!-- @claude one -->",
+      "> @claude <!-- one -->b",
+    ]) {
+      const cleaned = format(`${first}\n\n@claude don't`);
+      expect(cleaned).not.toContain("one");
+      expect(cleaned).toEndWith("@claude don't");
+    }
+    expect(format("a@claude.test <!-- one -->\n@claude b")).toBe(
+      "a@claude.test \n@claude b",
+    );
+  });
+
+  test("keeps the person's words after a quote that has the phrase", () => {
+    expect(
+      format(
+        "a <!-- b -->\n> c\n> @claude d <!-- --> title='\n\nPlease don't <!-- e -->",
+      ),
+    ).toBe("a \n> c\n> @claude d \n\nPlease don't <!-- e -->");
+  });
+
+  test("cleans what is between such a quote and the person's phrase", () => {
+    expect(
+      format(
+        "> @claude a\n> <!--\n\nb <!-- one -->\n\n> --> c\n\nd <!-- two -->@claude.\n@claude e <!-- f -->",
+      ),
+    ).toBe(
+      "> @claude a\n> <!--\n\nb \n\n> --> c\n\nd @claude.\n@claude e <!-- f -->",
+    );
+  });
+
+  test("cleans each quote after the phrase by itself", () => {
+    expect(
+      format(
+        "@claude a <!-- b -->\n> c <!-- one -->\n> <!--\n\ndon't\n\n> --> d",
+      ),
+    ).toBe("@claude a <!-- b -->\n> c \n> <!--\n\ndon't\n\n> --> d");
+  });
+
+  test("takes them out of all that somebody else typed", () => {
+    expect(format("a @claude <!-- b -->c", { isTyped: false })).toBe(
+      "a @claude c",
+    );
+  });
+
+  test("leaves out tokens and characters that can't be seen", () => {
+    const token = `ghp_${"a".repeat(36)}`;
+    // The lower case of İ is longer.
+    expect(format(`${"İ".repeat(12)} @claude ${token} <b>`)).not.toContain(
+      token.slice(4),
+    );
+    for (const typed of [token, token.replace("_", "&#95;")]) {
+      expect(format(`${typed}@claude <b>`)).toBe(
+        "[REDACTED_GITHUB_TOKEN]@claude <b>",
+      );
+    }
+    expect(format("a @claude b\u200b\u{e0041}c")).toBe("a @claude bc");
+  });
+});
+
 describe("formatChangedFiles", () => {
   test("formats changed files correctly", () => {
     const files: GitHubFile[] = [
@@ -1142,6 +1278,26 @@ describe("formatChangedFiles", () => {
 });
 
 describe("formatChangedFilesWithSHA", () => {
+  test("keeps each file on its own line and escapes characters that don't show", () => {
+    const file = { additions: 1, deletions: 0, changeType: "ADDED", sha: "s" };
+    const paths = [
+      "docs/a\nb\r\nc.md",
+      "src/<name>.ts",
+      "src/a\u200B\u{E0041}b.ts",
+      "app/[id]/caf\u00E9 (1) & 'x'.tsx",
+    ];
+    expect(
+      formatChangedFilesWithSHA(paths.map((path) => ({ ...file, path }))),
+    ).toBe(
+      [
+        "- docs/a\\u{a}b\\u{d}\\u{a}c.md (ADDED) +1/-0 SHA: s",
+        "- src/\\u{3c}name\\u{3e}.ts (ADDED) +1/-0 SHA: s",
+        "- src/a\\u{200b}\\u{e0041}b.ts (ADDED) +1/-0 SHA: s",
+        "- app/[id]/caf\u00E9 (1) & 'x'.tsx (ADDED) +1/-0 SHA: s",
+      ].join("\n"),
+    );
+  });
+
   test("formats changed files with SHA correctly", () => {
     const files: GitHubFileWithSHA[] = [
       {
