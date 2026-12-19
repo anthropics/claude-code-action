@@ -91,6 +91,8 @@ export const PR_QUERY = `
                 bodyHTML
                 path
                 line
+                originalLine
+                outdated
                 diffHunk
                 author {
                   __typename
