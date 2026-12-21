@@ -124,7 +124,7 @@ The following environment variables can be used to configure the action:
 
 | Variable       | Description                                           | Default |
 | -------------- | ----------------------------------------------------- | ------- |
-| `NODE_VERSION` | Node.js version to use (e.g., '18.x', '20.x', '22.x') | '18.x'  |
+| `NODE_VERSION` | Node.js version to use (e.g., '20.x', '22.x', '24.x') | '24.x'  |
 
 Example usage:
 
@@ -132,7 +132,7 @@ Example usage:
 - name: Run Claude Code with Node.js 20
   uses: anthropics/claude-code-base-action@beta
   env:
-    NODE_VERSION: "20.x"
+    NODE_VERSION: "24.x"
   with:
     prompt: "Your prompt here"
     anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
