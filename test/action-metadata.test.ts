@@ -1,5 +1,11 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
@@ -95,6 +101,63 @@ describe("action metadata", () => {
     expect(metadata).toMatch(
       /^        ALLOW_FORK_PRS: \$\{\{ inputs\.allow_fork_prs \}\}$/m,
     );
+  });
+
+  describe("the step that clears the loader variables", () => {
+    /** Runs the step's script with the shell and options the step names. */
+    async function runCleanup(hostile: Record<string, string>) {
+      const step = readMetadata("action.yml")
+        .split(/^    - name: /m)
+        .find((step) => step.startsWith("Re-prepend system bin dirs to PATH"))!;
+      const [shell, ...options] = step
+        .match(/^      shell: (.+) \{0\}$/m)![1]!
+        .split(" ");
+      const script = step
+        .match(/^      run: \|\n((?: {8}.*\n|\n)+)/m)![1]!
+        .replace(/^ {8}/gm, "");
+      const dir = mkdtempSync(join(tmpdir(), "cleanup-step-"));
+      try {
+        writeFileSync(join(dir, "step.sh"), script);
+        const child = spawn(shell!, [...options, join(dir, "step.sh")], {
+          env: {
+            PATH: process.env.PATH,
+            GITHUB_ENV: join(dir, "env"),
+            GITHUB_PATH: join(dir, "path"),
+            MARKER: join(dir, "marker"),
+            ...hostile,
+          },
+          stdio: "ignore",
+        });
+        await new Promise((resolve, reject) => {
+          child.on("error", reject);
+          child.on("close", resolve);
+        });
+        return {
+          written: existsSync(join(dir, "env"))
+            ? readFileSync(join(dir, "env"), "utf8")
+            : "",
+          ranInjectedCommand: existsSync(join(dir, "marker")),
+        };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    test("should not let a function from the environment replace echo", async () => {
+      const { written } = await runCleanup({ "BASH_FUNC_echo%%": "() { :; }" });
+
+      expect(written).toContain("LD_PRELOAD=\n");
+    });
+
+    test("should not run a command that the environment hides in PS4", async () => {
+      const { written, ranInjectedCommand } = await runCleanup({
+        SHELLOPTS: "xtrace",
+        PS4: '$(: > "$MARKER")',
+      });
+
+      expect(ranInjectedCommand).toBe(false);
+      expect(written).toContain("LD_PRELOAD=\n");
+    });
   });
 
   test("should start each of the action's scripts with the same Bun options", () => {
