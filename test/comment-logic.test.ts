@@ -312,6 +312,69 @@ describe("updateCommentBody", () => {
     });
   });
 
+  describe("comment body length limit", () => {
+    it("truncates a body that would exceed GitHub's 65536 character limit", () => {
+      const input = {
+        ...baseInput,
+        currentBody: `start-${"x".repeat(66000)}-end`,
+        triggerUsername: "testuser",
+      };
+
+      const result = updateCommentBody(input);
+
+      expect(result.length).toBeLessThanOrEqual(65536);
+      // The header, the start of the comment and its conclusion survive
+      expect(result).toContain("**Claude finished @testuser's task**");
+      expect(result).toContain("start-");
+      expect(result).toContain("-end");
+      expect(result).toContain("Comment truncated");
+    });
+
+    it("leaves a body under the limit unchanged", () => {
+      const input = {
+        ...baseInput,
+        currentBody: "x".repeat(65000),
+        triggerUsername: "testuser",
+      };
+
+      const result = updateCommentBody(input);
+
+      expect(result.length).toBeLessThanOrEqual(65536);
+      expect(result).not.toContain("Comment truncated");
+      expect(result).toContain("x".repeat(65000));
+    });
+
+    it("truncates when the error details alone exceed the limit", () => {
+      const input = {
+        ...baseInput,
+        currentBody: "Some comment",
+        actionFailed: true,
+        errorDetails: "e".repeat(70000),
+      };
+
+      const result = updateCommentBody(input);
+
+      expect(result.length).toBeLessThanOrEqual(65536);
+      expect(result).toContain("**Claude encountered an error**");
+      expect(result).toContain("Comment truncated");
+    });
+
+    it("does not split a surrogate pair when truncating", () => {
+      const input = {
+        ...baseInput,
+        currentBody: "😀".repeat(40000),
+        triggerUsername: "testuser",
+      };
+
+      const result = updateCommentBody(input);
+
+      expect(result.length).toBeLessThanOrEqual(65536);
+      expect(result).not.toMatch(
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+      );
+    });
+  });
+
   describe("combined updates", () => {
     it("combines all updates in correct order", () => {
       const input = {
