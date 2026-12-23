@@ -69,7 +69,7 @@ describe("Tag Mode", () => {
         context,
         octokit: {} as any,
         githubToken: "test-token",
-        skipLfsDownloads: false,
+        isUntrustedPr: false,
       });
 
       expect(configureGitAuthSpy).toHaveBeenCalledTimes(1);
@@ -93,16 +93,16 @@ describe("Tag Mode", () => {
 
     test.each([true, false])(
       "tells setupBranch whether to skip Git LFS downloads: %p",
-      async (skipLfsDownloads) => {
+      async (isUntrustedPr) => {
         await prepareTagMode({
           context: { ...mockIssueCommentContext },
           octokit: {} as any,
           githubToken: "test-token",
-          skipLfsDownloads,
+          isUntrustedPr,
         });
         expect(branch.setupBranch).toHaveBeenCalledTimes(1);
         const call = (branch.setupBranch as any).mock.calls[0];
-        expect(call[4]).toBe(skipLfsDownloads);
+        expect(call[4]).toBe(isUntrustedPr);
       },
     );
 
@@ -129,7 +129,7 @@ describe("Tag Mode", () => {
           context: { ...mockIssueCommentContext },
           octokit: {} as any,
           githubToken: "test-token",
-          skipLfsDownloads: false,
+          isUntrustedPr: false,
         });
         expect(pinned()).toBe("claude/test");
         expect(process.env.CLAUDE_PUSH_BRANCH).toBeUndefined();
@@ -146,7 +146,7 @@ describe("Tag Mode", () => {
           context: { ...mockIssueCommentContext },
           octokit: {} as any,
           githubToken: "test-token",
-          skipLfsDownloads: false,
+          isUntrustedPr: false,
         });
         expect(pinned()).toBe("feature");
       });
@@ -176,7 +176,7 @@ describe("Tag Mode", () => {
           context: { ...mockIssueCommentContext },
           octokit: {} as any,
           githubToken: "test-token",
-          skipLfsDownloads: false,
+          isUntrustedPr: false,
         });
         return claudeArgs;
       };
@@ -244,7 +244,7 @@ describe("Tag Mode", () => {
         context,
         octokit: {} as any,
         githubToken: "test-token",
-        skipLfsDownloads: false,
+        isUntrustedPr: false,
       });
 
       expect(configureGitAuthSpy).not.toHaveBeenCalled();

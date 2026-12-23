@@ -45,9 +45,9 @@ inputs:
     required: false
     default: ""
   allow_fork_prs:
-    description: "Whether to run on pull requests from forks, and on workflow_run events for a fork's run. With any value other than 'true', the action skips them, whoever opened them, before it checks anything out. See docs/security.md."
+    description: "Set to 'true' to run on pull requests from forks, and on workflow_run events for a fork's run. By default, and with any other value, the action skips them, whoever opened them, before it checks anything out. Where the event has credentials, a run that the actor checks refuse fails instead. See docs/security.md."
     required: false
-    default: "true"
+    default: "false"
   restrict_untrusted_prs:
     description: "On pull requests whose author does not have write access, deny commands that commonly run code from the checkout (package managers, test runners, interpreters, shells), even if claude_args allows them. Set to 'false' to turn this off. See docs/security.md."
     required: false
@@ -200,7 +200,7 @@ runs:
     - name: Install Bun
       id: setup-bun
       if: inputs.path_to_bun_executable == ''
-      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # https://github.com/oven-sh/setup-bun/releases/tag/v2.2.0
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0 — https://github.com/oven-sh/setup-bun/releases/tag/v2.2.0 (sha-pinned)
       with:
         bun-version: 1.4.4
         token: ${{ inputs.github_token || github.token }}
@@ -221,8 +221,10 @@ runs:
       run: |
         echo "Using custom Bun executable: $PATH_TO_BUN_EXECUTABLE"
         # Add the directory containing the custom executable to PATH
-        BUN_DIR=$(dirname "$PATH_TO_BUN_EXECUTABLE")
-        echo "$BUN_DIR" >> "$GITHUB_PATH"
+        # A bare name is found on PATH already, and its directory would be the checkout.
+        case "$PATH_TO_BUN_EXECUTABLE" in
+          */* | *\\*) dirname "$PATH_TO_BUN_EXECUTABLE" >> "$GITHUB_PATH" ;;
+        esac
 
     - name: Install Dependencies
       shell: bash
@@ -265,7 +267,7 @@ runs:
         # Keep a copy of the bun binary alongside the action's own files so
         # post-steps use the same version the action installed or was given.
         mkdir -p "$GITHUB_ACTION_PATH/bin"
-        for bun_path in "$PATH_TO_BUN_EXECUTABLE" "$SETUP_BUN_PATH" "$(command -v bun || true)"; do
+        for bun_path in "$(command -v "$PATH_TO_BUN_EXECUTABLE" || true)" "$SETUP_BUN_PATH" "$(command -v bun || true)"; do
           if [ -n "$bun_path" ] && [ -x "$bun_path" ]; then
             cp "$bun_path" "$GITHUB_ACTION_PATH/bin/bun"
             break
@@ -285,20 +287,35 @@ runs:
       id: run
       shell: bash
       run: |
+        # Passes these on through a pipe, so that they are not in the environment of a
+        # process that runs for the whole session. Not on Windows, where Bun can't take a
+        # pipe from Bash.
+        private_env=(ACTIONS_ID_TOKEN_REQUEST_TOKEN ALL_INPUTS DEFAULT_WORKFLOW_TOKEN OVERRIDE_GITHUB_TOKEN SSH_SIGNING_KEY)
+        if [ "$RUNNER_OS" != "Windows" ]; then
+          exec 3< <(for name in "${private_env[@]}"; do printf '%s=%s\0' "$name" "${!name}"; done)
+          unset "${private_env[@]}"
+          export ACTION_PRIVATE_ENV_FD=3
+        fi
+
         # Keep these options wherever the action runs its own scripts, so that Bun
         # takes its settings from the action's directory. Bun before 1.4.3 logs
         # "directory mismatch" for --tsconfig-override (oven-sh/bun#25730).
         #
-        # Bash reads this script as it runs. The braces and exit make it read the
-        # rest first and stop there. With exec instead, cancelling the run would
-        # interrupt Bun at once, before it can clean up.
-        {
-          bun --no-env-file \
-            --config="${GITHUB_ACTION_PATH}/bunfig.toml" \
-            --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" \
-            run ${GITHUB_ACTION_PATH}/src/entrypoints/run.ts
-          exit
-        }
+        # Bash reads this script as it runs, so exec also keeps it from running what a
+        # session adds. When the run is cancelled, the runner signals only this step's
+        # own process, and Bun has to get that signal to stop the session.
+        #
+        # Bun takes more settings from the directory it starts in, so start it in the
+        # action's. start-directory.ts moves back. Bash's paths don't work on Windows.
+        start_options=()
+        if [ "$RUNNER_OS" != "Windows" ]; then
+          export ACTION_START_DIRECTORY="$PWD"
+          start_options=(--cwd="$GITHUB_ACTION_PATH")
+        fi
+        exec bun "${start_options[@]}" --no-env-file \
+          --config="${GITHUB_ACTION_PATH}/bunfig.toml" \
+          --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" \
+          run ${GITHUB_ACTION_PATH}/src/entrypoints/run.ts
       env:
         # Turns off Bun's cache of transpiled files, which is outside the action's
         # directory. Set it wherever the action runs its own scripts.
@@ -450,23 +467,12 @@ runs:
           --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" \
           run ${GITHUB_ACTION_PATH}/src/entrypoints/cleanup-ssh-signing.ts
 
-    - name: Post buffered inline comments
-      if: always() && inputs.classify_inline_comments != 'false'
+    # The action deletes it itself, unless it is killed first.
+    - name: Remove the session's git credentials
+      if: always()
+      continue-on-error: true
       shell: bash
-      env:
-        BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0"
-        GITHUB_TOKEN: ${{ steps.run.outputs.github_token || inputs.github_token || github.token }}
-        REPO_OWNER: ${{ github.event.repository.owner.login }}
-        REPO_NAME: ${{ github.event.repository.name }}
-        PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
-        ANTHROPIC_API_KEY: ${{ inputs.anthropic_api_key }}
-      run: |
-        BUN_BIN="${GITHUB_ACTION_PATH}/bin/bun"
-        [ -x "$BUN_BIN" ] || BUN_BIN="bun"
-        "$BUN_BIN" --no-env-file \
-          --config="${GITHUB_ACTION_PATH}/bunfig.toml" \
-          --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json" \
-          run ${GITHUB_ACTION_PATH}/src/entrypoints/post-buffered-inline-comments.ts
+      run: rm -f "${RUNNER_TEMP:?}/git-credentials-session.config"
 
     - name: Revoke app token
       if: always() && inputs.github_token == '' && steps.run.outputs.github_token != '' && steps.run.outputs.skipped_due_to_workflow_validation_mismatch != 'true'

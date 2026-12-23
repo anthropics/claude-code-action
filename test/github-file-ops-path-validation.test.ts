@@ -36,6 +36,29 @@ describe("validatePathWithinRepo", () => {
     await rm(testDir, { recursive: true, force: true });
   });
 
+  describe("git's own files", () => {
+    it("should reject links to them, and their own paths", async () => {
+      await mkdir(resolve(repoRoot, ".git"), { recursive: true });
+      await writeFile(resolve(repoRoot, ".git", "config"), "token");
+      await mkdir(resolve(repoRoot, "other", ".git"), { recursive: true });
+      await writeFile(resolve(repoRoot, "other", ".git", "config"), "token");
+      await symlink(".git/config", resolve(repoRoot, "notes.txt"));
+      for (const path of ["notes.txt", ".git/config", "other/.git/config"]) {
+        await expect(validatePathWithinRepo(path, repoRoot)).rejects.toThrow(
+          /git's own files/,
+        );
+      }
+      await rm(resolve(repoRoot, "notes.txt"));
+    });
+
+    it("should accept files whose names only start like it", async () => {
+      await writeFile(resolve(repoRoot, ".gitignore"), "");
+      await expect(
+        validatePathWithinRepo(".gitignore", repoRoot),
+      ).resolves.toBe(resolve(realRepoRoot, ".gitignore"));
+    });
+  });
+
   describe("valid paths", () => {
     it("should accept simple relative paths", async () => {
       const result = await validatePathWithinRepo("file.txt", repoRoot);
