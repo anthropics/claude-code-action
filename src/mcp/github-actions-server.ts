@@ -62,11 +62,12 @@ server.tool(
       .optional()
       .describe("Filter workflow runs by status"),
   },
-  async ({ status }) => {
+  async ({ status }, { signal }) => {
     try {
       const client = new Octokit({
         auth: GITHUB_TOKEN,
         baseUrl: GITHUB_API_URL,
+        request: { signal },
       });
 
       // Get the PR to find the head SHA
@@ -150,11 +151,12 @@ server.tool(
   {
     run_id: z.number().describe("The workflow run ID"),
   },
-  async ({ run_id }) => {
+  async ({ run_id }, { signal }) => {
     try {
       const client = new Octokit({
         auth: GITHUB_TOKEN,
         baseUrl: GITHUB_API_URL,
+        request: { signal },
       });
 
       // Get jobs for this workflow run
