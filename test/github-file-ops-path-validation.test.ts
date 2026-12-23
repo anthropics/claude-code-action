@@ -51,6 +51,25 @@ describe("validatePathWithinRepo", () => {
       await rm(resolve(repoRoot, "notes.txt"));
     });
 
+    it("should reject non-existent paths inside .git", async () => {
+      await mkdir(resolve(repoRoot, ".git", "hooks"), { recursive: true });
+      await expect(
+        validatePathWithinRepo(".git/hooks/pre-commit", repoRoot),
+      ).rejects.toThrow(/git's own files/);
+    });
+
+    it("should reject dangling symlinks pointing outside the repo", async () => {
+      const danglingPath = resolve(repoRoot, "dangling-link");
+      await symlink(resolve(outsideDir, "nonexistent.txt"), danglingPath);
+      try {
+        await expect(
+          validatePathWithinRepo("dangling-link", repoRoot),
+        ).rejects.toThrow(/resolves outside the repository root/);
+      } finally {
+        await rm(danglingPath, { force: true });
+      }
+    });
+
     it("should accept files whose names only start like it", async () => {
       await writeFile(resolve(repoRoot, ".gitignore"), "");
       await expect(

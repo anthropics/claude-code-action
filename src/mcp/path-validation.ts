@@ -1,5 +1,5 @@
-import { realpath } from "fs/promises";
-import { relative, resolve, sep } from "path";
+import { lstat, realpath } from "fs/promises";
+import { basename, join, relative, resolve, sep } from "path";
 
 /**
  * Validates that a file path resolves within the repository root, and not to git's own
@@ -33,6 +33,19 @@ export async function validatePathWithinRepo(
   } catch {
     // File doesn't exist yet - fall back to checking the parent directory
     // This handles the case where we're creating a new file
+    let isSymlink = false;
+    try {
+      const stat = await lstat(initialPath);
+      isSymlink = stat.isSymbolicLink();
+    } catch {
+      // ENOENT means the path itself does not exist (not a dangling symlink)
+    }
+    if (isSymlink) {
+      throw new Error(
+        `Path '${filePath}' resolves outside the repository root`,
+      );
+    }
+
     const parentDir = resolve(initialPath, "..");
     try {
       const resolvedParent = await realpath(parentDir);
@@ -44,9 +57,19 @@ export async function validatePathWithinRepo(
           `Path '${filePath}' resolves outside the repository root`,
         );
       }
+      const candidatePath = join(resolvedParent, basename(initialPath));
+      const names = relative(resolvedRoot, candidatePath)
+        .toLowerCase()
+        .split(sep);
+      if (names.includes(".git")) {
+        throw new Error(`Path '${filePath}' resolves to one of git's own files`);
+      }
       // Parent is valid, return the initial path since file doesn't exist yet
       return initialPath;
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("git's own files")) {
+        throw error;
+      }
       throw new Error(
         `Path '${filePath}' resolves outside the repository root`,
       );
