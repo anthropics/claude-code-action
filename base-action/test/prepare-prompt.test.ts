@@ -96,6 +96,36 @@ describe("preparePrompt integration tests", () => {
     }
   });
 
+  test("should fail when promptFile contains only whitespace", async () => {
+    const whitespaceFilePath = "/tmp/whitespace-prompt.txt";
+    await writeFile(whitespaceFilePath, "  \n\t\n");
+
+    try {
+      await expect(
+        preparePrompt({ prompt: "", promptFile: whitespaceFilePath }),
+      ).rejects.toThrow("Prompt file is empty");
+    } finally {
+      await unlink(whitespaceFilePath);
+    }
+  });
+
+  test("should trim surrounding whitespace from the promptFile path", async () => {
+    const testFilePath = "/tmp/test-prompt.txt";
+    await writeFile(testFilePath, "Prompt from file");
+
+    try {
+      const config = await preparePrompt({
+        prompt: "",
+        promptFile: `  ${testFilePath}\n`,
+      });
+
+      expect(config.path).toBe(testFilePath);
+      expect(config.type).toBe("file");
+    } finally {
+      await unlink(testFilePath);
+    }
+  });
+
   test("should fail when both prompt and promptFile are provided", async () => {
     const testFilePath = "/tmp/test-prompt.txt";
     await writeFile(testFilePath, "Prompt from file");
