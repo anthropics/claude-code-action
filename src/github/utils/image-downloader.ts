@@ -138,6 +138,13 @@ export async function downloadCommentImages(
     }
   }
 
+  // Number downloads across all comments, not within each one. The file
+  // name also carries the current time in milliseconds, and two comments
+  // whose first images land in the same millisecond would otherwise get
+  // the same name, so the second download would overwrite the first and
+  // both URLs would point at the second image.
+  let downloadIndex = 0;
+
   // Process each comment with images
   for (const { comment, urls, id } of commentsWithImages) {
     try {
@@ -245,7 +252,7 @@ export async function downloadCommentImages(
       }
 
       // Download each image
-      for (const [i, originalUrl] of urls.entries()) {
+      for (const originalUrl of urls) {
         // Check if we've already downloaded this URL
         if (urlToPathMap.has(originalUrl)) {
           continue;
@@ -275,7 +282,7 @@ export async function downloadCommentImages(
           const fileExtension =
             detectImageExtensionFromBuffer(buffer) ??
             getImageExtension(originalUrl);
-          const filename = `image-${Date.now()}-${i}${fileExtension}`;
+          const filename = `image-${Date.now()}-${downloadIndex++}${fileExtension}`;
           const localPath = path.join(downloadsDir, filename);
 
           await fs.writeFile(localPath, buffer);
