@@ -417,7 +417,7 @@ export function githubHtmlToText(
           const quoted = frame.text
             .trim()
             .split("\n")
-            .map((line) => `> ${line}`.trimEnd())
+            .map((line) => `> ${line}`)
             .join("\n");
           write(`\n${quoted}\n\n`);
         });
@@ -483,7 +483,8 @@ export function githubHtmlToText(
     }
     // A fence opens a code block only on a line of its own, apart from the
     // language; a long code span on its own line is not one.
-    openFence = /^(`{3,})[^`]*$/.exec(line)?.[1];
+    // Include any quote prefix so the closing fence matches at the same depth.
+    openFence = /^((?:> )*`{3,})[^`]*$/.exec(line)?.[1];
     const trimmed = line.trimEnd();
     if (trimmed === "" && (lines.length === 0 || lines.at(-1) === "")) continue;
     lines.push(trimmed);
