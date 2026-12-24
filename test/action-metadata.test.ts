@@ -106,7 +106,7 @@ describe("action metadata", () => {
     expect(commands).toHaveLength(2);
     for (const command of commands) {
       expect(command).toContain(
-        ' --no-env-file --config="${GITHUB_ACTION_PATH}/bunfig.toml"' +
+        ' --cwd="$GITHUB_ACTION_PATH" --no-env-file --config="${GITHUB_ACTION_PATH}/bunfig.toml"' +
           ' --tsconfig-override="${GITHUB_ACTION_PATH}/tsconfig.json"' +
           " run ${GITHUB_ACTION_PATH}/src/entrypoints/",
       );
