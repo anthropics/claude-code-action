@@ -55,6 +55,20 @@ For `workflow_run` events, the action checks the repository access of the actor 
 
 This is general guidance for these event types — see [GitHub's documentation](https://securitylab.github.com/research/github-actions-preventing-pwn-requests/).
 
+### Subprocess credential scrubbing without non-write-user mode
+
+`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` can be enabled independently of `allowed_non_write_users`. This is useful when a trusted maintainer starts a run that still inspects or executes fork-authored code:
+
+```yaml
+- uses: anthropics/claude-code-action@v1
+  env:
+    CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+```
+
+When the variable is unset, the action enables the scrub automatically for `allowed_non_write_users`; an explicit workflow or job value takes precedence. Set it to `0` to opt out. On Linux, Claude Code requires `bubblewrap` and `socat` for this isolation. The action's automatic installation step runs for `allowed_non_write_users`, so workflows that enable the variable independently must ensure both packages are available on self-hosted runners.
+
+The scrub is best-effort and does not replace minimal workflow permissions, the checkout isolation above, or review of commands that can execute untrusted code.
+
 ### Which files come from the base branch on pull requests
 
 When the action runs against a pull request, it restores a fixed list of Claude configuration paths from the PR base branch before starting Claude: `.claude/`, `.mcp.json`, `.claude.json`, `.gitmodules`, `.ripgreprc`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, and `.husky/`. Paths in that list that do not exist on the base branch are removed, and the PR-authored versions are kept under `.claude-pr/` for reference only, where every `package.json` is named `package.json.txt`. The restored files are written with the base branch's `.gitattributes`. The run stops if one of that branch's filters, other than Git LFS, changes a restored file (for example by decrypting it) and the pull request's `.gitattributes` gives the file another filter or none, because a commit could then store it unfiltered. The restored files are removed first. To go on, use the same filter for the file in the pull request, for example by updating it. The run always stops if such a filter is named `set`, `unset` or `unspecified`, because git reports those names for files without a filter too. Rename the filter to go on. The run also stops if a restored file that such a filter changes has a `.gitattributes` in its folder or above it that is in git's index but not on disk, whatever that file sets, because a commit could drop it. Files that a sparse checkout leaves out don't count. This happens if the pull request has one inside these paths that the branch they come from doesn't have, even if it comes from the pull request's own base branch. To go on, add the file to the branch these paths come from, or remove it from the pull request. If its base branch has since deleted the file, updating the pull request removes it. It also happens if an earlier step deletes a `.gitattributes`. Restore the file in that case. The run also stops if git reports that it couldn't restore the base branch's files, for example because a required filter fails.
