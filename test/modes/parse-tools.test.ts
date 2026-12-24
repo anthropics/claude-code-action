@@ -101,6 +101,14 @@ describe("parseAllowedTools", () => {
     ]);
   });
 
+  test("keeps a rule whose own text contains a comma whole", () => {
+    // Regression for #1979 and #2109: a comma inside parentheses is part of
+    // the rule, not a separator, so the rule must not be split there.
+    expect(
+      parseAllowedTools('--allowedTools "Bash(git add:*, git commit:*),Read"'),
+    ).toEqual(["Bash(git add:*, git commit:*)", "Read"]);
+  });
+
   test("parses unquoted tools", () => {
     const args = "--allowedTools mcp__github__*,mcp__github_comment__*";
     expect(parseAllowedTools(args)).toEqual([
