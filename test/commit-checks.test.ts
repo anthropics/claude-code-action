@@ -87,6 +87,34 @@ describe("checkCommitPaths", () => {
     expect(check(["a.bin", "a.txt", "a.ts"])).not.toThrow();
   });
 
+  test.each([
+    ["changed", ".gitattributes", "*.enc filter=lfs\n"],
+    ["overruled in a directory", "secrets/.gitattributes", "* -filter\n"],
+  ])("refuses files whose filter was %s since", (_, path, content) => {
+    git("config", "filter.crypt.clean", "tr a-z n-za-m");
+    mkdirSync(join(repoDir, "secrets"));
+    writeFileSync(join(repoDir, ".gitattributes"), "*.enc filter=crypt\n");
+    git("add", ".gitattributes");
+    writeFileSync(join(repoDir, path), content);
+    expect(check(["secrets/a.enc"])).toThrow("secrets/a.enc can't be");
+    git("-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "a");
+    git("add", path);
+    expect(check(["secrets/a.enc"])).toThrow("secrets/a.enc can't be");
+    expect(check(["secrets/a.ts"])).not.toThrow();
+  });
+
+  test("ignores case, as file systems can", () => {
+    writeFileSync(
+      restoredPathsFile,
+      ":(top,literal).claude\n:(top,glob)**/package.json\n",
+    );
+    for (const path of [".Claude/settings.json", "packages/b/PACKAGE.JSON"]) {
+      expect(check([path])).toThrow(`${path} can't be committed`);
+      expect(check([path], true)).toThrow(`${path} can't be committed`);
+    }
+    expect(check([".CLAUDE-PR/.mcp.json"])).toThrow("can't be committed");
+  });
+
   test("refuses to delete a directory if a pattern is recorded", () => {
     writeFileSync(restoredPathsFile, ":(top,glob)**/package.json\n");
     mkdirSync(join(repoDir, "packages/b"), { recursive: true });

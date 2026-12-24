@@ -16,10 +16,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from "fs";
-import { tmpdir } from "os";
+import { tmpdir, userInfo } from "os";
 import { join, resolve } from "path";
 import {
   actionDenyRules,
+  allowWorktrees,
+  blockWorktrees,
   clearSessionState,
   disableGitPrograms,
   hideGitTokens,
@@ -611,6 +613,22 @@ describe("session guard", () => {
     expect(files.filter((file) => existsSync(file))).toEqual([]);
   });
 
+  test("finds a file that is included from a named user's home directory", () => {
+    // Bun's userInfo goes by USER for the name.
+    const user = execFileSync("id", ["-un"], { encoding: "utf8" }).trim();
+    const name = `.session-guard-${process.pid}.cfg`;
+    git("config", "include.path", `~${user}/${name}`);
+    const restore = snapshotSessionFiles();
+    const file = join(userInfo().homedir, name);
+    try {
+      writeFileSync(file, "[a]\n\tb = c\n");
+      restore();
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      rmSync(file, { force: true });
+    }
+  });
+
   test("leaves a file alone when it was not regular before", () => {
     const path = process.env.GITHUB_PATH!;
     rmSync(path);
@@ -1069,6 +1087,106 @@ describe("session guard", () => {
       const before = config();
       hideGitTokens("the-token", "https://example.com:8443");
       expect(config()).toBe(before);
+      expect(warnings()).toEqual([]);
+    });
+  });
+
+  describe("blockWorktrees", () => {
+    const addWorktree = (name: string) =>
+      git("worktree", "add", "-q", "--detach", join(dir, name));
+    beforeEach(() => {
+      git("config", "user.email", "test@example.com");
+      git("config", "user.name", "Test User");
+      git("commit", "-q", "--allow-empty", "-m", "first");
+    });
+
+    test("stops git from adding a worktree until it's undone", () => {
+      const undo = blockWorktrees();
+      expect(() => addWorktree("a")).toThrow("worktrees/a");
+      expect(git("status", "--porcelain")).toBe("");
+      git("commit", "-q", "--allow-empty", "-m", "second");
+
+      // The session can leave config that git can't read.
+      const config = readFileSync(".git/config");
+      writeFileSync(".git/config", "[broken");
+      undo();
+      writeFileSync(".git/config", config);
+
+      addWorktree("a");
+      expect(existsSync(join(dir, "a/.git"))).toBe(true);
+      expect(warnings()).toEqual([]);
+    });
+
+    test("leaves the worktrees from before in place", () => {
+      addWorktree("a");
+      const commitInWorktree = () =>
+        git("-C", join(dir, "a"), "commit", "-q", "--allow-empty", "-m", "x");
+      const undo = blockWorktrees();
+      commitInWorktree();
+      if (userInfo().uid === 0) {
+        expect(warnings()).toEqual([
+          expect.stringContaining("has git worktrees already"),
+        ]);
+      } else {
+        expect(() => addWorktree("b")).toThrow("worktrees/b");
+        expect(warnings()).toEqual([]);
+      }
+      undo();
+      addWorktree("c");
+      commitInWorktree();
+    });
+
+    test("holds when git removes an empty list", () => {
+      mkdirSync(".git/worktrees");
+      blockWorktrees();
+      git("worktree", "prune");
+      expect(() => addWorktree("a")).toThrow("worktrees/a");
+    });
+
+    test("leaves the list alone in a checkout that shares it", () => {
+      addWorktree("a");
+      process.chdir(join(dir, "a"));
+      blockWorktrees();
+      expect(warnings()).toEqual([
+        expect.stringContaining("has git worktrees already"),
+      ]);
+      addWorktree("b");
+    });
+
+    test("isn't undone by a run in another worktree", () => {
+      addWorktree("a");
+      const undo = blockWorktrees();
+      const { mode } = statSync(".git/worktrees");
+      process.chdir(join(dir, "a"));
+      allowWorktrees();
+      blockWorktrees()();
+      process.chdir(join(dir, "repo"));
+      expect(statSync(".git/worktrees").mode).toBe(mode);
+      undo();
+      expect(statSync(".git/worktrees").mode).not.toBe(mode);
+    });
+
+    test("doesn't wait for a pipe that the session left", () => {
+      const undo = blockWorktrees();
+      rmSync(".git/worktrees");
+      execFileSync("mkfifo", [".git/worktrees"]);
+      undo();
+      rmSync(".git/worktrees");
+    });
+
+    test("can be undone by the next run", () => {
+      blockWorktrees();
+      allowWorktrees();
+      addWorktree("a");
+      blockWorktrees();
+      allowWorktrees();
+      addWorktree("b");
+    });
+
+    test("does nothing outside a repository", () => {
+      process.chdir(dir);
+      blockWorktrees()();
+      allowWorktrees();
       expect(warnings()).toEqual([]);
     });
   });
