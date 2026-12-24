@@ -251,6 +251,79 @@ describe("in a shallow checkout of the default branch", () => {
     expect((await checkOutPullRequest(true)).isFork).toBe(true);
   });
 
+  describe("setupBranch pins the pull request to the version at the trigger", () => {
+    const triggerTime = "2026-01-01T12:00:00Z";
+    const checkOut = (
+      context: ParsedGitHubContext,
+      push: { after?: string; timestamp?: string } = {},
+      headRepository: object | null = { owner: { login: "o" }, name: "r" },
+    ) => {
+      const lastPush = { after: head, timestamp: "2026-01-01T11:59:59Z" };
+      return setupBranch(
+        {
+          rest: { request: async () => ({ data: [{ ...lastPush, ...push }] }) },
+        } as any,
+        {
+          contextData: {
+            state: "OPEN",
+            headRefName: "x",
+            headRefOid: head,
+            headRepository,
+            baseRefName: "release",
+            isCrossRepository: true,
+            commits: { totalCount: 1 },
+          },
+        } as any,
+        context,
+        triggerTime,
+        false,
+      );
+    };
+    const pullRequestEvent = (sha: string) => {
+      const context = structuredClone(mockPullRequestOpenedContext);
+      (context.payload as any).pull_request.head = { sha };
+      return context;
+    };
+
+    test("checks out a version from before the trigger", async () => {
+      await checkOut(mockPullRequestCommentContext);
+      expect(git(".", "rev-parse", "HEAD")).toBe(head);
+    });
+
+    test("checks out the version of a pull_request event", async () => {
+      await checkOut(pullRequestEvent(head));
+      expect(git(".", "rev-parse", "HEAD")).toBe(head);
+    });
+
+    test.each([
+      ["a push after the comment", { timestamp: "2026-01-01T12:00:01Z" }],
+      ["a push in the same second", { timestamp: triggerTime }],
+    ])("refuses %s", async (_, push) => {
+      const before = git(".", "rev-parse", "HEAD");
+      await expect(
+        checkOut(mockPullRequestCommentContext, push),
+      ).rejects.toThrow("was updated after the trigger");
+      expect(git(".", "rev-parse", "HEAD")).toBe(before);
+    });
+
+    test("refuses if it can't tell when the version was pushed", async () => {
+      await expect(
+        checkOut(mockPullRequestCommentContext, { after: "0".repeat(40) }),
+      ).rejects.toThrow("Could not determine when");
+      await expect(
+        checkOut(mockPullRequestCommentContext, {}, null),
+      ).rejects.toThrow("head repository is not available");
+    });
+
+    test("refuses another version than the pull_request event's", async () => {
+      const before = git(".", "rev-parse", "HEAD");
+      await expect(checkOut(pullRequestEvent("0".repeat(40)))).rejects.toThrow(
+        "was updated after the trigger",
+      );
+      expect(git(".", "rev-parse", "HEAD")).toBe(before);
+    });
+  });
+
   test("the base can still be compared after restoring from another branch", async () => {
     await checkOutPullRequest(true);
     restoreConfigFromBase("trunk");
