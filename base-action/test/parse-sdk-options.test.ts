@@ -269,6 +269,17 @@ describe("parseSdkOptions", () => {
       expect(result.sdkOptions.extraArgs?.["disallowedTools"]).toBeUndefined();
     });
 
+    test("keeps rules that share text after a comma", () => {
+      const result = parseSdkOptions({
+        claudeArgs: `--disallowedTools 'Bash(/x.sh {a,b}/*)' --disallowedTools 'Bash(git add {a,b}/*)'`,
+        disallowedTools: "Bash(bun:*)",
+      });
+
+      expect(result.sdkOptions.disallowedTools?.join(",")).toBe(
+        "Bash(/x.sh {a,b}/*),Bash(git add {a,b}/*),Bash(bun:*)",
+      );
+    });
+
     test("should merge disallowedTools from both sources", () => {
       const options: ClaudeOptions = {
         claudeArgs: '--disallowedTools "Bash"',
@@ -279,6 +290,27 @@ describe("parseSdkOptions", () => {
 
       expect(result.sdkOptions.disallowedTools).toEqual(["Bash", "Write"]);
     });
+  });
+
+  // Why both package.json files pin shell-quote to 1.9.0: from 1.10.0, parse()
+  // loses the disallowedTools after the first value without an error, and throws
+  // "Bad substitution" on the second. The fix in 1.11.0 is for quote(), which
+  // this repository doesn't call.
+  describe("disallowedTools after unusual quoting", () => {
+    const cases: [string, string][] = [
+      ["an escaped apostrophe in single quotes", String.raw`'Don\'t push'`],
+      ["an unclosed ${ before a closed one", '"templates like ${a ${b}"'],
+    ];
+
+    for (const [name, value] of cases) {
+      test(`should keep disallowedTools after ${name}`, () => {
+        const result = parseSdkOptions({
+          claudeArgs: `--append-system-prompt ${value} --disallowedTools 'Bash(git push:*)'`,
+        });
+
+        expect(result.sdkOptions.disallowedTools).toEqual(["Bash(git push:*)"]);
+      });
+    }
   });
 
   describe("mcp-config merging", () => {
@@ -637,5 +669,51 @@ describe("parseSdkOptions", () => {
         process.env = originalEnv;
       }
     });
+  });
+});
+
+describe("fallbackPermissionMode", () => {
+  const fallback = (claudeArgs: string) =>
+    parseSdkOptions({ claudeArgs, fallbackPermissionMode: "acceptEdits" })
+      .fallbackPermissionMode;
+
+  test("applies when auto mode is the mode asked for", () => {
+    expect(fallback("--permission-mode auto")).toBe("acceptEdits");
+  });
+
+  test("applies when a later flag asks for auto mode", () => {
+    expect(fallback("--permission-mode default --permission-mode auto")).toBe(
+      "acceptEdits",
+    );
+  });
+
+  test("does not override a mode set after auto", () => {
+    expect(
+      fallback("--permission-mode auto --permission-mode default"),
+    ).toBeUndefined();
+  });
+
+  test("does not override a mode set with an equals sign", () => {
+    expect(
+      fallback("--permission-mode auto --permission-mode=default"),
+    ).toBeUndefined();
+  });
+
+  test("applies when auto mode is set with an equals sign", () => {
+    expect(fallback("--permission-mode=auto")).toBe("acceptEdits");
+    expect(fallback("--permission-mode default --permission-mode=auto")).toBe(
+      "acceptEdits",
+    );
+  });
+
+  test("does not apply with no mode", () => {
+    expect(fallback("--model x")).toBeUndefined();
+  });
+
+  test("is unset unless the caller asks for it", () => {
+    expect(
+      parseSdkOptions({ claudeArgs: "--permission-mode auto" })
+        .fallbackPermissionMode,
+    ).toBeUndefined();
   });
 });

@@ -2,14 +2,16 @@
 // GitHub File Operations MCP Server
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { readFile, stat } from "fs/promises";
-import { resolve } from "path";
+import { readFile, realpath, stat } from "fs/promises";
+import { relative, resolve } from "path";
 import { constants } from "fs";
 import fetch from "node-fetch";
 import { GITHUB_API_URL } from "../github/api/config";
 import { isBinaryContent } from "./binary-detection";
+import { checkCommitPaths } from "./commit-checks";
 import { validatePathWithinRepo } from "./path-validation";
 import { updateGitReference } from "./update-git-reference";
+import { encodeBranchNameForUrl } from "../github/operations/comments/common";
 import {
   commitFilesInputSchema,
   deleteFilesInputSchema,
@@ -66,7 +68,9 @@ async function getOrCreateBranchRef(
   githubToken: string,
 ): Promise<string> {
   // Try to get the branch reference
-  const refUrl = `${GITHUB_API_URL}/repos/${owner}/${repo}/git/refs/heads/${branch}`;
+  // git/ref is an exact lookup. git/refs returns an array of prefix matches when the
+  // branch doesn't exist, so pr-5 would find pr-50.
+  const refUrl = `${GITHUB_API_URL}/repos/${owner}/${repo}/git/ref/heads/${encodeBranchNameForUrl(branch)}`;
   const refResponse = await fetch(refUrl, {
     headers: {
       Accept: "application/vnd.github+json",
@@ -87,7 +91,7 @@ async function getOrCreateBranchRef(
   const baseBranch = process.env.BASE_BRANCH!;
 
   // Get the SHA of the base branch
-  const baseRefUrl = `${GITHUB_API_URL}/repos/${owner}/${repo}/git/refs/heads/${baseBranch}`;
+  const baseRefUrl = `${GITHUB_API_URL}/repos/${owner}/${repo}/git/ref/heads/${encodeBranchNameForUrl(baseBranch)}`;
   const baseRefResponse = await fetch(baseRefUrl, {
     headers: {
       Accept: "application/vnd.github+json",
@@ -119,7 +123,7 @@ async function getOrCreateBranchRef(
     const defaultBranch = repoData.default_branch;
 
     // Try default branch
-    const defaultRefUrl = `${GITHUB_API_URL}/repos/${owner}/${repo}/git/refs/heads/${defaultBranch}`;
+    const defaultRefUrl = `${GITHUB_API_URL}/repos/${owner}/${repo}/git/ref/heads/${encodeBranchNameForUrl(defaultBranch)}`;
     const defaultRefResponse = await fetch(defaultRefUrl, {
       headers: {
         Accept: "application/vnd.github+json",
@@ -222,6 +226,13 @@ server.tool(
           const relativePath = normalizedPath.slice(resolvedRepoDir.length + 1);
           return { fullPath, relativePath };
         }),
+      );
+      const realRepoDir = await realpath(resolvedRepoDir);
+      checkCommitPaths(
+        validatedFiles.flatMap(({ fullPath, relativePath }) => [
+          ...new Set([relativePath, relative(realRepoDir, fullPath)]),
+        ]),
+        { repoDir: resolvedRepoDir },
       );
 
       // 1. Get the branch reference (create if doesn't exist)
@@ -433,6 +444,10 @@ server.tool(
           return normalizedPath.slice(resolvedRepoDir.length + 1);
         }),
       );
+      checkCommitPaths(processedPaths, {
+        repoDir: resolvedRepoDir,
+        isDelete: true,
+      });
 
       // 1. Get the branch reference (create if doesn't exist)
       const baseSha = await getOrCreateBranchRef(
