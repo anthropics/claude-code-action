@@ -1,5 +1,5 @@
 /**
- * Reads buffered inline-comment calls from /tmp/inline-comments-buffer.jsonl,
+ * Reads the inline-comment calls that the inline comment server buffered,
  * classifies each as "real review" vs "test/probe" using Haiku, and posts
  * only the real ones. Calls with confirmed=false are never posted.
  *
@@ -9,13 +9,12 @@
  * calls posted immediately.
  */
 import * as core from "@actions/core";
-import { readFileSync } from "fs";
+import { readFileSync, rmSync } from "fs";
 import { createOctokit } from "../github/api/client";
 import { isEntityContext, type GitHubContext } from "../github/context";
 import { redactSecrets } from "../github/utils/sanitizer";
+import { INLINE_COMMENT_BUFFER_PATH } from "../mcp/inline-comment-buffer";
 import { getActionInput } from "./collect-inputs";
-
-const BUFFER_PATH = "/tmp/inline-comments-buffer.jsonl";
 
 type BufferedComment = {
   ts: string;
@@ -150,7 +149,7 @@ async function postComment(
 export async function postBufferedInlineComments({
   context,
   githubToken,
-  bufferPath = BUFFER_PATH,
+  bufferPath = INLINE_COMMENT_BUFFER_PATH,
 }: {
   context: GitHubContext;
   githubToken: string;
@@ -163,6 +162,7 @@ export async function postBufferedInlineComments({
     console.log("No buffered inline comments");
     return;
   }
+  rmSync(bufferPath, { force: true });
 
   const comments: BufferedComment[] = raw
     .split("\n")

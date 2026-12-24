@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
+import { INLINE_COMMENT_BUFFER_PATH } from "../src/mcp/inline-comment-buffer";
 import { prepareMcpConfig } from "../src/mcp/install-mcp-server";
 import * as core from "@actions/core";
 import type { ParsedGitHubContext } from "../src/github/context";
@@ -173,6 +174,9 @@ describe("prepareMcpConfig", () => {
       "test-token",
     );
     expect(parsed.mcpServers.github_inline_comment.env.PR_NUMBER).toBe("456");
+    expect(
+      parsed.mcpServers.github_inline_comment.env.INLINE_COMMENT_BUFFER_PATH,
+    ).toBe(INLINE_COMMENT_BUFFER_PATH);
   });
 
   test("should include comment server when no GitHub tools are allowed and signing disabled", async () => {

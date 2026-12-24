@@ -1,4 +1,16 @@
+import { randomUUID } from "crypto";
 import { existsSync, readFileSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+
+/**
+ * Where the inline comment server keeps comments until the session ends. Each run of the
+ * action has its own file, so that it never posts what another run left.
+ */
+export const INLINE_COMMENT_BUFFER_PATH = join(
+  tmpdir(),
+  `inline-comments-buffer-${randomUUID()}.jsonl`,
+);
 
 export type BufferedCommentMatch = {
   path: string;
