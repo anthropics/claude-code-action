@@ -73,15 +73,31 @@ export function formatBody(
   return displayedText(body, bodyHTML, imageUrlMap);
 }
 
-// A body as its author typed it.
+// A body that sanitizeTypedText made from what its author typed.
 export function formatTypedBody(
-  body: string,
+  text: string,
   imageUrlMap: Map<string, string>,
 ): string {
   for (const [originalUrl, localPath] of imageUrlMap) {
-    body = body.replaceAll(originalUrl, localPath);
+    // The image's title can follow its URL, but is no longer in the text.
+    const url =
+      /^https?:\/\/[^\s"'<>/]+\/user-attachments\/assets\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?=\s|$)/i.exec(
+        originalUrl,
+      );
+    text = text.replaceAll(url ? url[0] : originalUrl, localPath);
   }
-  return sanitizeContent(body);
+  return text;
+}
+
+// A file's name for the prompt. Git allows nearly any character in a name, so
+// this escapes the ones that a person wouldn't see, and the ones that could end
+// the name's line or section in the prompt.
+function formatPath(path: string): string {
+  return Array.from(path, (char) =>
+    /[\p{Cc}\p{Zl}\p{Zp}<>]/u.test(char) || !stripInvisibleCharacters(char)
+      ? `\\u{${char.codePointAt(0)!.toString(16)}}`
+      : char,
+  ).join("");
 }
 
 export function formatComments(
@@ -126,7 +142,7 @@ export function formatReviewComments(
             imageUrlMap,
           );
 
-          let formatted = `  [Comment on ${comment.path}:${comment.line || "?"}]: ${body}`;
+          let formatted = `  [Comment on ${formatPath(comment.path)}:${comment.line || "?"}]: ${body}`;
 
           // The diff hunk is the code the comment was left on. Without it the
           // comment arrives without the context it was written against.
@@ -153,7 +169,7 @@ export function formatChangedFiles(changedFiles: GitHubFile[]): string {
   return changedFiles
     .map(
       (file) =>
-        `- ${file.path} (${file.changeType}) +${file.additions}/-${file.deletions}`,
+        `- ${formatPath(file.path)} (${file.changeType}) +${file.additions}/-${file.deletions}`,
     )
     .join("\n");
 }
@@ -164,7 +180,7 @@ export function formatChangedFilesWithSHA(
   return changedFiles
     .map(
       (file) =>
-        `- ${file.path} (${file.changeType}) +${file.additions}/-${file.deletions} SHA: ${file.sha}`,
+        `- ${formatPath(file.path)} (${file.changeType}) +${file.additions}/-${file.deletions} SHA: ${file.sha}`,
     )
     .join("\n");
 }

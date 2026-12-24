@@ -27,8 +27,12 @@ MODEL_VERSION = re.compile(
 )
 
 # Key: "<workflow file name>:<job id>". Value: why that job is exempt from the table's rule.
-EXEMPT_FROM_FIREWALL_RUNNER: dict[str, str] = {}
-EXEMPT_FROM_AUTO_MODE: dict[str, str] = {}
+EXEMPT_FROM_FIREWALL_RUNNER: dict[str, str] = {
+    "release-check.yml:platform": "it uses a stand-in for the model and no Claude credentials",
+}
+EXEMPT_FROM_AUTO_MODE: dict[str, str] = {
+    "release-check.yml:platform": "it uses a stand-in for the model and no Claude credentials",
+}
 
 
 def stop(message: str):
