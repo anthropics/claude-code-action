@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { existsSync } from "fs";
 import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -282,6 +283,41 @@ describe("runClaudeWithSdk", () => {
       consoleErrorSpy.mockRestore();
       consoleLogSpy.mockRestore();
       coreErrorSpy.mockRestore();
+    }
+  });
+
+  test("passes the MCP config in a file that is gone when the session starts", async () => {
+    const consoleLogSpy = spyOn(console, "log").mockImplementation(() => {});
+    tempDir = await mkdtemp(join(tmpdir(), "claude-sdk-"));
+    process.env.RUNNER_TEMP = tempDir;
+    const promptPath = join(tempDir, "prompt.txt");
+    await writeFile(promptPath, "test prompt");
+
+    const config = '{"mcpServers":{"a":{"command":"b","env":{"TOKEN":"c"}}}}';
+    let path: string | undefined;
+    let atStart: string | undefined;
+    let existsInSession: boolean | undefined;
+    mock.module("@anthropic-ai/claude-agent-sdk", () => ({
+      query: async function* ({ options }: any) {
+        path = options.extraArgs["mcp-config"];
+        atStart = await readFile(path!, "utf-8");
+        yield { type: "system", subtype: "init", session_id: "s", model: "m" };
+        existsInSession = existsSync(path!);
+        yield { type: "result", subtype: "success", is_error: false };
+      },
+    }));
+
+    try {
+      const { runClaudeWithSdk } = await import("../src/run-claude-sdk");
+      await runClaudeWithSdk(promptPath, {
+        sdkOptions: { extraArgs: { "mcp-config": config } },
+        showFullOutput: false,
+        hasJsonSchema: false,
+      });
+      expect(atStart).toBe(config);
+      expect(existsInSession).toBe(false);
+    } finally {
+      consoleLogSpy.mockRestore();
     }
   });
 });
