@@ -1,10 +1,14 @@
 import * as core from "@actions/core";
 import {
+  isEntityContext,
   isPullRequestEvent,
   isWorkflowRunEvent,
   type GitHubContext,
+  type ParsedGitHubContext,
 } from "../context";
 import type { Octokit } from "@octokit/rest";
+import { isSameLogin } from "./actor";
+import { getPrAuthor } from "./untrusted-pr";
 
 /**
  * Check if a bot actor is in the allowed bots list.
@@ -102,6 +106,15 @@ export async function checkWritePermissions(
   return true;
 }
 
+/** The names of some bots, such as Copilot, don't end in "[bot]". */
+function isBotActor({ actor, payload }: ParsedGitHubContext): boolean {
+  const { sender } = payload;
+  return (
+    actor.endsWith("[bot]") ||
+    (sender?.type === "Bot" && isSameLogin(sender.login, actor))
+  );
+}
+
 /**
  * When a bot acts on a pull request, the bot is the actor even though someone
  * else wrote the pull request. Bots are not checked for repository access, so an
@@ -115,12 +128,16 @@ export async function checkBotActorPullRequestAuthor(
   allowedNonWriteUsers?: string,
   githubTokenProvided?: boolean,
 ): Promise<boolean> {
-  if (!isPullRequestEvent(context) || !context.actor.endsWith("[bot]")) {
+  if (!isEntityContext(context) || !context.isPR || !isBotActor(context)) {
     return true;
   }
-  const author = context.payload.pull_request.user?.login;
+  const { login: author, type } = getPrAuthor(context) ?? {};
   // A bot's own pull request is left to the check that bots are allowed.
-  if (author === context.actor) return true;
+  if (isSameLogin(author, context.actor)) return true;
+  // An allowed bot may comment on or review another bot's pull request, such as
+  // Claude's own.
+  const isBotAuthor = author?.endsWith("[bot]") || type === "Bot";
+  if (isBotAuthor && !isPullRequestEvent(context)) return true;
 
   let allowed = false;
   if (author?.endsWith("[bot]")) {
@@ -182,6 +199,13 @@ async function checkActorWritePermissions(
     // bot signal that doesn't require an API lookup.
     if (actor.endsWith("[bot]")) {
       core.info(`Actor is a GitHub App: ${actor}`);
+      // checkHumanActor only checks the workflow's own actor against allowed_bots.
+      if (actor !== context.actor && !isAllowedBot(actor, allowedBots)) {
+        core.warning(
+          `The upstream run was started by ${actor}, which is not in allowed_bots. Add it to allowed_bots to allow this.`,
+        );
+        return false;
+      }
       return true;
     }
 

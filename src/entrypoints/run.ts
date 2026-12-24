@@ -6,8 +6,9 @@
  * into a single TypeScript orchestrator.
  */
 
+import "./start-directory"; // first
 import * as core from "@actions/core";
-import { dirname } from "path";
+import { delimiter, dirname, resolve } from "path";
 import { spawn } from "child_process";
 import { appendFile } from "fs/promises";
 import { existsSync, readFileSync } from "fs";
@@ -16,6 +17,11 @@ import {
   checkBotActorPullRequestAuthor,
   checkWritePermissions,
 } from "../github/validation/permissions";
+import { checkHumanActor } from "../github/validation/actor";
+import {
+  isCommentOnRefusedForkPr,
+  isRefusedForkEvent,
+} from "../github/validation/fork-pr";
 import { getUntrustedPrDisallowedTools } from "../github/validation/untrusted-pr";
 import { createOctokit } from "../github/api/client";
 import type { Octokits } from "../github/api/client";
@@ -31,16 +37,42 @@ import type { GitHubContext } from "../github/context";
 import { detectMode } from "../modes/detector";
 import { prepareTagMode } from "../modes/tag";
 import { prepareAgentMode } from "../modes/agent";
-import { checkContainsTrigger } from "../github/validation/trigger";
 import {
+  checkContainsTrigger,
+  isModeration,
+} from "../github/validation/trigger";
+import {
+  actionDenyRules,
   clearSessionState,
   disableGitPrograms,
+  hideGitTokens,
+  isSameOrInside,
+  mixHomeDenyRules,
+  pinRestoredPaths,
   prepareGitForSession,
   snapshotSessionFiles,
+  tokenFileDenyRules,
 } from "../github/operations/session-guard";
-import { restoreConfigFromBase } from "../github/operations/restore-config";
+import { refuseGitProgramsInCheckout } from "../github/operations/git-programs";
+import { chooseConfigBranch } from "../github/operations/config-branch";
+import {
+  fetchBranch,
+  keepHeadHistory,
+  restoreConfigFromBase,
+} from "../github/operations/restore-config";
+import {
+  restoreToolConfigFromBase,
+  toolConfigDenyRules,
+} from "../github/operations/tool-config";
+import {
+  namedConfigPaths,
+  refuseWorktree,
+  restoreConfigPathsFromBase,
+} from "../github/operations/config-paths";
 import { validateBranchName } from "../github/operations/branch";
+import type { BranchInfo } from "../github/operations/branch";
 import { collectActionInputsPresence } from "./collect-inputs";
+import { postBufferedInlineComments } from "./post-buffered-inline-comments";
 import { updateCommentLink } from "./update-comment-link";
 import { formatTurnsFromData } from "./format-turns";
 import type { Turn } from "./format-turns";
@@ -52,6 +84,12 @@ import { validateEnvironmentVariables } from "../../base-action/src/validate-env
 import { setupClaudeCodeSettings } from "../../base-action/src/setup-claude-code-settings";
 import { installPlugins } from "../../base-action/src/install-plugins";
 import { preparePrompt } from "../../base-action/src/prepare-prompt";
+import { onCancel } from "../../base-action/src/cancel";
+import { GITHUB_SERVER_URL } from "../github/api/config";
+import { findProgramsOnPathOnly } from "../../base-action/src/program-lookup";
+import { escapeConsoleOutput } from "../../base-action/src/log";
+import { readPrivateEnv } from "../../base-action/src/private-env";
+import { signingKeyDenyRules } from "../github/operations/git-config";
 import { runClaude } from "../../base-action/src/run-claude";
 import type { ClaudeRunResult } from "../../base-action/src/run-claude-sdk";
 import { setExecutionFileOutputIfPresent } from "../../base-action/src/execution-file";
@@ -67,7 +105,7 @@ export function buildInstallCommand(version: string): string {
  * Install Claude Code CLI, handling retry logic and custom executable paths.
  * Returns the absolute path to the claude executable.
  */
-async function installClaudeCode(): Promise<string> {
+export async function installClaudeCode(): Promise<string> {
   const customExecutable = process.env.PATH_TO_CLAUDE_CODE_EXECUTABLE;
   if (customExecutable) {
     if (/[\x00-\x1f\x7f]/.test(customExecutable)) {
@@ -76,6 +114,11 @@ async function installClaudeCode(): Promise<string> {
       );
     }
     console.log(`Using custom Claude Code executable: ${customExecutable}`);
+    // A directory in the checkout stays off PATH. For a bare name, that would be the
+    // checkout itself, though the name is found on PATH already.
+    if (isSameOrInside(resolve(customExecutable), process.cwd())) {
+      return customExecutable;
+    }
     const claudeDir = dirname(customExecutable);
     // Add to PATH by appending to GITHUB_PATH
     const githubPath = process.env.GITHUB_PATH;
@@ -83,11 +126,11 @@ async function installClaudeCode(): Promise<string> {
       await appendFile(githubPath, `${claudeDir}\n`);
     }
     // Also add to current process PATH
-    process.env.PATH = `${claudeDir}:${process.env.PATH}`;
+    process.env.PATH = `${claudeDir}${delimiter}${process.env.PATH}`;
     return customExecutable;
   }
 
-  const claudeCodeVersion = "2.1.323";
+  const claudeCodeVersion = "2.1.358";
   console.log(`Installing Claude Code v${claudeCodeVersion}...`);
 
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -112,7 +155,7 @@ async function installClaudeCode(): Promise<string> {
       if (githubPath) {
         await appendFile(githubPath, `${homeBin}\n`);
       }
-      process.env.PATH = `${homeBin}:${process.env.PATH}`;
+      process.env.PATH = `${homeBin}${delimiter}${process.env.PATH}`;
       return `${homeBin}/claude`;
     } catch (error) {
       if (attempt === 3) {
@@ -157,7 +200,15 @@ async function writeStepSummary(executionFile: string): Promise<void> {
   }
 }
 
+const FORK_REFUSED =
+  "Skipped, because allow_fork_prs is not true and this pull request or workflow run is from a fork. To allow forks, read 'Pull requests from forks' in docs/security.md in anthropics/claude-code-action, then set allow_fork_prs: \"true\".";
+
 async function run() {
+  // Bun has read this by now, and it's only for the action's own scripts
+  delete process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH;
+
+  findProgramsOnPathOnly();
+
   let githubToken: string | undefined;
   let commentId: number | undefined;
   let claudeBranch: string | undefined;
@@ -174,10 +225,58 @@ async function run() {
   let restoredConfigPaths: string[] = [];
   // Track whether we've completed prepare phase, so we can attribute errors correctly
   let prepareCompleted = false;
+  // Set while a session could be running
+  let restoreSessionFiles: (() => void) | undefined;
+  let hadSession = false;
+  let isFinishing = false;
+
+  // Revoking the app token depends on this output. A session can write it, and what it
+  // wrote is still there if the file could not be restored.
+  const keepRevocationOn = () =>
+    core.setOutput("skipped_due_to_workflow_validation_mismatch", "false");
+
+  onCancel(
+    [
+      () => restoreSessionFiles?.(),
+      () => restoreSessionFiles && keepRevocationOn(),
+      // The step that revokes the app token reads it from here.
+      () => githubToken && core.setOutput("github_token", githubToken),
+      () => core.setOutput("branch_name", claudeBranch),
+      // The same goes for this one.
+      () => core.setOutput("conclusion", claudeSuccess ? "success" : "failure"),
+      clearSessionState,
+      () => workloadIdentity?.stop(),
+    ],
+    () => isFinishing,
+  );
+
   try {
     // Phase 1: Prepare
     const actionInputsPresent = collectActionInputsPresence();
     context = parseGitHubContext();
+
+    // A fork's event with no credentials is skipped before a token is needed. One that
+    // has them goes through the actor checks first: a run those refuse must fail, as
+    // later steps in the job could use the credentials. pull_request_target and
+    // workflow_run always have them. Other events from forks can have them only in a
+    // private repository, depending on its settings.
+    const isRefusedFork = isRefusedForkEvent(context);
+    const hasRepositoryCredentials =
+      isWorkflowRunEvent(context) ||
+      process.env.GITHUB_EVENT_NAME === "pull_request_target" ||
+      ((context.payload.repository as { private?: boolean } | undefined)
+        ?.private === true &&
+        !!(
+          process.env.OVERRIDE_GITHUB_TOKEN ||
+          process.env.ACTIONS_ID_TOKEN_REQUEST_URL ||
+          process.env.ANTHROPIC_API_KEY ||
+          process.env.CLAUDE_CODE_OAUTH_TOKEN
+        ));
+    if (isRefusedFork && !hasRepositoryCredentials) {
+      core.warning(FORK_REFUSED);
+      return;
+    }
+
     const modeName = detectMode(context);
     console.log(
       `Auto-detected mode: ${modeName} for event: ${context.eventName}`,
@@ -221,9 +320,9 @@ async function run() {
     const containsTrigger =
       modeName === "tag"
         ? isEntityContext(context) && checkContainsTrigger(context)
-        : !!context.inputs?.prompt;
+        : !!context.inputs?.prompt &&
+          !(isEntityContext(context) && isModeration(context));
     console.log(`Mode: ${modeName}`);
-    console.log(`Context prompt: ${context.inputs?.prompt || "NO PROMPT"}`);
     console.log(`Trigger result: ${containsTrigger}`);
 
     if (!containsTrigger) {
@@ -232,17 +331,35 @@ async function run() {
       return;
     }
 
-    const botActorAllowed = await checkBotActorPullRequestAuthor(
-      octokit.rest,
-      context,
-      context.inputs.allowedNonWriteUsers,
-      !!process.env.OVERRIDE_GITHUB_TOKEN,
-    );
-    if (!botActorAllowed) {
-      throw new Error(
-        "A bot acted on this pull request, but its author does not have write access",
+    const { rest } = octokit;
+    const checkAuthorForBot = async (context: GitHubContext) => {
+      const isAllowed = await checkBotActorPullRequestAuthor(
+        rest,
+        context,
+        context.inputs.allowedNonWriteUsers,
+        !!process.env.OVERRIDE_GITHUB_TOKEN,
       );
+      if (!isAllowed) {
+        throw new Error(
+          "A bot acted on this pull request, but its author does not have write access",
+        );
+      }
+    };
+    if (isPullRequestEvent(context)) await checkAuthorForBot(context);
+
+    // Before the action checks anything out
+    if (
+      isRefusedFork ||
+      (await isCommentOnRefusedForkPr(octokit.rest, context))
+    ) {
+      // Prepare would have refused a bot that isn't allowed
+      await checkHumanActor(octokit.rest, context);
+      core.warning(FORK_REFUSED);
+      return;
     }
+
+    // Bots comment on and review refused forks too, and those runs are only skipped.
+    if (!isPullRequestEvent(context)) await checkAuthorForBot(context);
 
     // Run prepare
     // Commands that run checkout code are denied on PRs from authors without write
@@ -260,13 +377,33 @@ async function run() {
     );
     const prepareResult =
       modeName === "tag"
-        ? await prepareTagMode({ context, octokit, githubToken })
+        ? await prepareTagMode({
+            context,
+            octokit,
+            githubToken,
+            isUntrustedPr: hooksOff,
+          })
         : await prepareAgentMode({ context, octokit, githubToken });
 
     commentId = prepareResult.commentId;
     claudeBranch = prepareResult.branchInfo.claudeBranch;
     baseBranch = prepareResult.branchInfo.baseBranch;
+    if (hooksOff) refuseWorktree(prepareResult.claudeArgs);
+    // Tag mode sets claudeBranch only when it branched from the base instead of
+    // checking out the PR's head, as for a closed or merged PR.
+    const checkedOutPrHead = modeName !== "tag" || !claudeBranch;
+    const isUntrustedCheckout =
+      checkedOutPrHead && untrustedPrDisallowedTools.length > 0;
+    // Tag mode does this before the checkout too, which can then add files that git's
+    // config names.
+    if (isUntrustedCheckout) refuseGitProgramsInCheckout();
     prepareCompleted = true;
+
+    // Only for what is above. Claude and the plugins don't need these: the action has
+    // given git, gh and the MCP servers the tokens that they use.
+    delete process.env.DEFAULT_WORKFLOW_TOKEN;
+    delete process.env.OVERRIDE_GITHUB_TOKEN;
+    delete process.env.SSH_SIGNING_KEY;
 
     // Phase 2: Install Claude Code CLI
     const claudeExecutable = await installClaudeCode();
@@ -283,8 +420,11 @@ async function run() {
 
     validateEnvironmentVariables();
 
+    let restoredToolConfig: string[] = [];
+    let configPathDenyRules: string[] = [];
+
     // On PRs, .claude/ and .mcp.json in the checkout are attacker-controlled.
-    // Restore them from the base branch before the CLI reads them.
+    // Restore them from a trusted branch before the CLI reads them.
     //
     // We read pull_request.base.ref from the payload directly because agent
     // mode's branchInfo.baseBranch defaults to the repo's default branch rather
@@ -303,7 +443,43 @@ async function run() {
         validateBranchName(restoreBase);
       }
       if (restoreBase) {
-        restoredConfigPaths = restoreConfigFromBase(restoreBase);
+        const { isFork }: BranchInfo = prepareResult.branchInfo;
+        const configBranch = chooseConfigBranch(
+          context,
+          restoreBase,
+          untrustedPrDisallowedTools.length > 0,
+          isFork,
+        );
+        const isOtherBranch = configBranch !== restoreBase;
+        if (isOtherBranch) {
+          core.warning(
+            `Claude's config comes from ${configBranch}, not from the base branch ${restoreBase}, because the pull request's author is not confirmed to have write access. See docs/security.md in anthropics/claude-code-action.`,
+          );
+        }
+        const restoreHeadHistory = isOtherBranch
+          ? keepHeadHistory()
+          : undefined;
+        restoredConfigPaths = restoreConfigFromBase(configBranch);
+        // Before plugins are installed, which can already start package managers here.
+        if (isUntrustedCheckout) {
+          restoredToolConfig = restoreToolConfigFromBase(configBranch);
+          const configPaths = restoreConfigPathsFromBase(
+            configBranch,
+            namedConfigPaths(prepareResult.claudeArgs),
+          );
+          configPathDenyRules = configPaths.denyRules;
+          restoredConfigPaths.push(
+            ...restoredToolConfig,
+            ...configPaths.replaced,
+          );
+        }
+        if (isOtherBranch) {
+          // A branch from the base has none of the pull request's version of them.
+          if (checkedOutPrHead) pinRestoredPaths(restoredConfigPaths);
+          // Claude still compares the pull request with its base.
+          restoreHeadHistory?.();
+          fetchBranch(restoreBase);
+        }
       }
     }
 
@@ -323,18 +499,45 @@ async function run() {
       promptFile,
     });
 
-    // Tag mode sets claudeBranch only when it branched from the base instead of
-    // checking out the PR's head, as for a closed or merged PR. The deny rules are
-    // passed separately because text added to claudeArgs can be lost: a comment at
+    // Passed separately because text added to claudeArgs can be lost: a comment at
     // the end of the user's claude_args would swallow it.
-    const checkedOutPrHead = modeName !== "tag" || !claudeBranch;
-    const disallowedTools = checkedOutPrHead ? untrustedPrDisallowedTools : [];
+    const disallowedTools = [
+      ...mixHomeDenyRules(),
+      ...tokenFileDenyRules(workloadIdentity?.tokenFile),
+      ...actionDenyRules(),
+      ...(isUntrustedCheckout
+        ? [
+            ...untrustedPrDisallowedTools,
+            ...toolConfigDenyRules(restoredToolConfig),
+            ...configPathDenyRules,
+          ]
+        : []),
+      ...signingKeyDenyRules(),
+    ];
 
-    const restoreSessionFiles = snapshotSessionFiles(() =>
-      prepareGitForSession({ hooks: hooksOff }),
-    );
+    // A hook runs in the session's current directory, and only the repository root's tool
+    // config comes from the base branch. This keeps Bash from moving the session.
+    if (isUntrustedCheckout) {
+      process.env.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR = "1";
+    }
+
+    const sessionToken = githubToken;
+    const { allowedBots } = context.inputs;
+    restoreSessionFiles = snapshotSessionFiles(() => {
+      // First, because git may not find a bare repository after the other.
+      const undo = hideGitTokens(
+        sessionToken,
+        new URL(GITHUB_SERVER_URL).origin,
+        {
+          hasOwnHelper: !!(process.env.ALLOWED_NON_WRITE_USERS || allowedBots),
+        },
+      );
+      prepareGitForSession({ hooks: hooksOff });
+      return undo;
+    });
 
     let claudeResult: ClaudeRunResult;
+    hadSession = true;
     try {
       claudeResult = await runClaude(promptConfig.path, {
         claudeArgs: prepareResult.claudeArgs,
@@ -351,8 +554,8 @@ async function run() {
       // The action's own git commands from here on hold the job's credentials,
       // and the session could have edited a tracked hook.
       disableGitPrograms({ hooks: true });
-      // Revoking the app token depends on this output, and a session can write it.
-      core.setOutput("skipped_due_to_workflow_validation_mismatch", "false");
+      keepRevocationOn();
+      restoreSessionFiles = undefined;
     }
 
     claudeSuccess = claudeResult.conclusion === "success";
@@ -380,6 +583,7 @@ async function run() {
     core.setFailed(`Action failed with error: ${redactSecrets(errorMessage)}`);
   } finally {
     // Phase 4: Cleanup (always runs)
+    isFinishing = true;
     clearSessionState();
 
     // Stop refreshing the workload identity token file and delete the token
@@ -427,9 +631,23 @@ async function run() {
     // Set remaining action-level outputs
     core.setOutput("branch_name", claudeBranch);
     core.setOutput("github_token", githubToken);
+
+    // Last, because the step that revokes the app token needs the outputs. This isn't a
+    // step of its own, so that only the run step is given the API key.
+    if (hadSession && context?.inputs.classifyInlineComments && githubToken) {
+      try {
+        await postBufferedInlineComments({ context, githubToken });
+      } catch (error) {
+        core.setFailed(
+          `Posting buffered inline comments failed: ${redactSecrets(String(error))}`,
+        );
+      }
+    }
   }
 }
 
 if (import.meta.main) {
+  escapeConsoleOutput();
+  readPrivateEnv();
   run();
 }

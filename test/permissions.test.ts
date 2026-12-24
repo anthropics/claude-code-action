@@ -464,6 +464,7 @@ describe("checkWritePermissions", () => {
     const createBotContext = (author: string | null, allowedBots = "") => ({
       ...createContext(),
       eventName: "pull_request" as const,
+      isPR: true,
       actor: "dependabot[bot]",
       inputs: { ...createContext().inputs, allowedBots },
       payload: {
@@ -512,6 +513,76 @@ describe("checkWritePermissions", () => {
         await checkBotActorPullRequestAuthor(
           createMockOctokit("none"),
           createBotContext("dependabot[bot]"),
+        ),
+      ).toBe(true);
+    });
+
+    test("should check the author for a bot whose name has no [bot] suffix", async () => {
+      const context = createBotContext("outsider", "Copilot");
+      context.actor = "Copilot";
+      context.payload.sender = { login: "Copilot", type: "Bot" };
+      const check = (level: string) =>
+        checkBotActorPullRequestAuthor(createMockOctokit(level), context);
+      expect(await check("read")).toBe(false);
+      expect(await check("write")).toBe(true);
+    });
+
+    describe.each([
+      "issue_comment",
+      "pull_request_review",
+      "pull_request_review_comment",
+    ] as const)("on %s events", (eventName) => {
+      const createEventContext = (author: string, isPR = true) => {
+        const user = { login: author };
+        return {
+          ...createBotContext(author, "reviewer"),
+          eventName,
+          actor: "reviewer[bot]",
+          isPR,
+          payload: (eventName === "issue_comment"
+            ? { issue: { user } }
+            : { pull_request: { user } }) as any,
+        };
+      };
+
+      test("should check an author who is a person", async () => {
+        const context = createEventContext("outsider");
+        const check = (level: string) =>
+          checkBotActorPullRequestAuthor(createMockOctokit(level), context);
+        expect(await check("read")).toBe(false);
+        expect(await check("write")).toBe(true);
+      });
+
+      test("should let an allowed bot act on another bot's pull request", async () => {
+        expect(
+          await checkBotActorPullRequestAuthor(
+            createMockOctokit("none"),
+            createEventContext("claude[bot]"),
+          ),
+        ).toBe(true);
+        const context = createEventContext("Copilot");
+        const { issue, pull_request } = context.payload;
+        (issue ?? pull_request).user.type = "Bot";
+        expect(
+          await checkBotActorPullRequestAuthor(
+            createMockOctokit("none"),
+            context,
+          ),
+        ).toBe(true);
+      });
+    });
+
+    test("should not check who opened an issue", async () => {
+      const context = {
+        ...createBotContext("outsider"),
+        eventName: "issue_comment" as const,
+        isPR: false,
+        payload: { issue: { user: { login: "outsider" } } } as any,
+      };
+      expect(
+        await checkBotActorPullRequestAuthor(
+          createMockOctokit("read"),
+          context,
         ),
       ).toBe(true);
     });
@@ -585,6 +656,19 @@ describe("checkWritePermissions", () => {
           }),
         },
       }) as any;
+
+    test("should only allow a bot that started the upstream run if it is in allowed_bots", async () => {
+      const context = createWorkflowRunContext("maintainer", "other-app[bot]");
+      const octokit = createMockOctokitWithLevels({ maintainer: "write" });
+      const check = (allowedBots: string) => {
+        context.inputs.allowedBots = allowedBots;
+        return checkWritePermissions(octokit, context);
+      };
+      expect(await check("")).toBe(false);
+      expect(await check("dependabot")).toBe(false);
+      expect(await check("other-app")).toBe(true);
+      expect(await check("*")).toBe(true);
+    });
 
     test("should return false when a fork's owner lacks write access, whoever triggered the run", async () => {
       const context = createWorkflowRunContext("maintainer", "maintainer", {
