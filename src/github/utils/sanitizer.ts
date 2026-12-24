@@ -14,20 +14,137 @@ export function stripInvisibleCharacters(content: string): string {
   return content;
 }
 
+function findMatchingBracket(content: string, start: number): number {
+  let depth = 1;
+  for (let i = start + 1; i < content.length; i++) {
+    const ch = content[i];
+    if (ch === "\\" && i + 1 < content.length) {
+      i++;
+      continue;
+    }
+    if (ch === "[") {
+      depth++;
+    } else if (ch === "]") {
+      depth--;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
 export function stripMarkdownImageAltText(content: string): string {
-  // Inline images: ![alt](url) -> ![](url)
-  content = content.replace(/!\[[^\]]*\]\(/g, "![](");
-  // Reference-style images: ![alt][ref] -> ![][ref] (keep the label, drop the
-  // alt text, which is otherwise a hidden-instruction channel just like the
-  // inline form above).
-  content = content.replace(/!\[[^\]]*\](\[[^\]]*\])/g, "![]$1");
-  return content;
+  let result = "";
+  let i = 0;
+
+  while (i < content.length) {
+    if (content[i] === "!" && content[i + 1] === "[") {
+      const closeBracket = findMatchingBracket(content, i + 1);
+      if (closeBracket !== -1) {
+        const next = content[closeBracket + 1];
+        // Inline images: ![alt](url) -> ![](url)
+        if (next === "(") {
+          result += "![](";
+          i = closeBracket + 2;
+          continue;
+        }
+        // Reference-style images: ![alt][ref] -> ![][ref] (keep the label, drop
+        // the alt text, which is otherwise a hidden-instruction channel just
+        // like the inline form above).
+        if (next === "[") {
+          const refClose = findMatchingBracket(content, closeBracket + 1);
+          if (refClose !== -1) {
+            result += "![]" + content.slice(closeBracket + 1, refClose + 1);
+            i = refClose + 1;
+            continue;
+          }
+        }
+      }
+    }
+    result += content[i];
+    i++;
+  }
+
+  return result;
 }
 
 export function stripMarkdownLinkTitles(content: string): string {
-  content = content.replace(/(\[[^\]]*\]\([^)]+)\s+"[^"]*"/g, "$1");
-  content = content.replace(/(\[[^\]]*\]\([^)]+)\s+'[^']*'/g, "$1");
-  return content;
+  let result = "";
+  let i = 0;
+
+  while (i < content.length) {
+    if (content[i] === "[") {
+      const closeBracket = findMatchingBracket(content, i);
+      if (closeBracket !== -1 && content[closeBracket + 1] === "(") {
+        let j = closeBracket + 2;
+        let parenDepth = 1;
+        let stripped = false;
+
+        while (j < content.length) {
+          const ch = content[j];
+          if (ch === "\\" && j + 1 < content.length) {
+            j += 2;
+            continue;
+          }
+          if (ch === "(") {
+            parenDepth++;
+            j++;
+            continue;
+          }
+          if (ch === ")") {
+            parenDepth--;
+            if (parenDepth === 0) {
+              break;
+            }
+            j++;
+            continue;
+          }
+          if (/\s/.test(ch) && parenDepth === 1) {
+            const urlEnd = j;
+            while (j < content.length && /\s/.test(content[j])) {
+              j++;
+            }
+            const quote = content[j];
+            if (quote === '"' || quote === "'") {
+              let k = j + 1;
+              while (k < content.length) {
+                if (content[k] === "\\" && k + 1 < content.length) {
+                  k += 2;
+                  continue;
+                }
+                if (content[k] === quote) {
+                  break;
+                }
+                k++;
+              }
+              if (k < content.length && content[k] === quote) {
+                let after = k + 1;
+                while (after < content.length && /\s/.test(content[after])) {
+                  after++;
+                }
+                if (content[after] === ")") {
+                  result += content.slice(i, urlEnd) + ")";
+                  i = after + 1;
+                  stripped = true;
+                }
+              }
+            }
+            break;
+          }
+          j++;
+        }
+
+        if (stripped) {
+          continue;
+        }
+      }
+    }
+    result += content[i];
+    i++;
+  }
+
+  return result;
 }
 
 export function stripHiddenAttributes(content: string): string {

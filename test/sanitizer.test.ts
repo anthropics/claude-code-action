@@ -84,6 +84,42 @@ describe("stripMarkdownImageAltText", () => {
     expect(stripMarkdownImageAltText("![alt][my-ref]")).toBe("![][my-ref]");
     expect(stripMarkdownImageAltText("![][keep]")).toBe("![][keep]");
   });
+
+  it("should remove alt text with nested brackets", () => {
+    expect(
+      stripMarkdownImageAltText("![outer [inner] alt](image.png)"),
+    ).toBe("![](image.png)");
+    expect(
+      stripMarkdownImageAltText("![outer [inner] alt][my-ref]"),
+    ).toBe("![][my-ref]");
+    expect(
+      stripMarkdownImageAltText("![a [b [c]] d](image.png)"),
+    ).toBe("![](image.png)");
+  });
+
+  it("should remove alt text with escaped closing brackets", () => {
+    expect(
+      stripMarkdownImageAltText("![alt \\] hidden](image.png)"),
+    ).toBe("![](image.png)");
+    expect(
+      stripMarkdownImageAltText("![alt \\] hidden][ref]"),
+    ).toBe("![][ref]");
+    expect(
+      stripMarkdownImageAltText("![alt \\\\](image.png)"),
+    ).toBe("![](image.png)");
+  });
+
+  it("should leave unbalanced image markers untouched", () => {
+    expect(stripMarkdownImageAltText("![unclosed alt text")).toBe(
+      "![unclosed alt text",
+    );
+    expect(
+      stripMarkdownImageAltText("![unclosed and ![valid](pic.png)"),
+    ).toBe("![unclosed and ![](pic.png)");
+    expect(stripMarkdownImageAltText("![not an image] plain text")).toBe(
+      "![not an image] plain text",
+    );
+  });
 });
 
 describe("stripMarkdownLinkTitles", () => {
@@ -104,6 +140,55 @@ describe("stripMarkdownLinkTitles", () => {
 
   it("should preserve links without titles", () => {
     expect(stripMarkdownLinkTitles("[Link](url.com)")).toBe("[Link](url.com)");
+    expect(
+      stripMarkdownLinkTitles(
+        "[Link](https://en.wikipedia.org/wiki/Foo_(bar))",
+      ),
+    ).toBe("[Link](https://en.wikipedia.org/wiki/Foo_(bar))");
+  });
+
+  it("should remove titles from links with nested or escaped brackets", () => {
+    expect(
+      stripMarkdownLinkTitles('[outer [inner]](url.com "hidden title")'),
+    ).toBe("[outer [inner]](url.com)");
+    expect(
+      stripMarkdownLinkTitles('[Link \\] text](url.com "hidden title")'),
+    ).toBe("[Link \\] text](url.com)");
+    expect(
+      stripMarkdownLinkTitles("[Link \\] text](url.com 'hidden title')"),
+    ).toBe("[Link \\] text](url.com)");
+  });
+
+  it("should remove titles when URL contains balanced parentheses", () => {
+    expect(
+      stripMarkdownLinkTitles(
+        '[Link](https://en.wikipedia.org/wiki/Foo_(bar) "hidden title")',
+      ),
+    ).toBe("[Link](https://en.wikipedia.org/wiki/Foo_(bar))");
+    expect(
+      stripMarkdownLinkTitles(
+        "[Link](https://en.wikipedia.org/wiki/Foo_(bar) 'hidden title')",
+      ),
+    ).toBe("[Link](https://en.wikipedia.org/wiki/Foo_(bar))");
+  });
+
+  it("should handle escaped quotes and whitespace in link titles", () => {
+    expect(
+      stripMarkdownLinkTitles(
+        '[Link](url.com "title with \\"escaped\\" quote")',
+      ),
+    ).toBe("[Link](url.com)");
+    expect(
+      stripMarkdownLinkTitles(
+        "[Link](url.com 'title with \\'escaped\\' quote')",
+      ),
+    ).toBe("[Link](url.com)");
+    expect(stripMarkdownLinkTitles('[Link](url.com "hidden"   )')).toBe(
+      "[Link](url.com)",
+    );
+    expect(
+      stripMarkdownLinkTitles('[Link](url.com "foo (bar) baz")'),
+    ).toBe("[Link](url.com)");
   });
 });
 
