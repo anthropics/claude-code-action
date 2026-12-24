@@ -1,6 +1,9 @@
 #!/usr/bin/env bun
 
 import { describe, test, expect, beforeAll } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import {
   extractUserRequestFromContext,
   generatePrompt,
@@ -171,6 +174,56 @@ describe("generatePrompt", () => {
       }
     },
   );
+
+  test.each([
+    ["writer", true],
+    ["someone-else", false],
+  ])("keeps what a comment by %s hides after the phrase: %p", (login, kept) => {
+    const previous = process.env.USE_SIMPLE_PROMPT;
+    try {
+      for (const simple of ["false", "true"]) {
+        process.env.USE_SIMPLE_PROMPT = simple;
+        const prompt = generatePrompt(
+          {
+            repository: "owner/repo",
+            claudeCommentId: "12345",
+            triggerPhrase: "@claude",
+            eventData: {
+              eventName: "issue_comment",
+              commentId: "67890",
+              isPR: false,
+              baseBranch: "main",
+              claudeBranch: "claude/issue-67890-20240101-1200",
+              issueNumber: "67890",
+              commentBody: "a <!-- one --> @claude b <!-- two -->c",
+            },
+            githubContext: {
+              eventName: "issue_comment",
+              actor: "writer",
+              inputs: {},
+              payload: { comment: { user: { login } } },
+            } as any,
+          },
+          {
+            ...mockGitHubData,
+            typedText: {
+              isRendered: true,
+              isShown: false,
+              hasRequest: true,
+              request: undefined,
+              quotedMentions: [],
+            },
+          },
+          false,
+          "tag",
+        );
+        expect(prompt).toContain(`a  @claude b ${kept ? "<!-- two -->" : ""}c`);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.USE_SIMPLE_PROMPT;
+      else process.env.USE_SIMPLE_PROMPT = previous;
+    }
+  });
 
   test.each([
     ["issues", "writer", true],
@@ -1488,10 +1541,18 @@ describe("prepareContext validation errors", () => {
 });
 
 describe("extractUserRequestFromContext", () => {
+  const DEFAULT = "Please follow the instructions above.";
+  const typedText = {
+    isRendered: true,
+    isShown: true,
+    hasRequest: true,
+    request: "/deploy now" as string | undefined,
+    quotedMentions: [] as string[],
+  };
   const extract = (
     bodyAuthor: string | null,
     actor: string,
-    typename = "User",
+    { typename = "User", prompt = "", typed = typedText } = {},
   ) =>
     extractUserRequestFromContext(
       {
@@ -1504,16 +1565,16 @@ describe("extractUserRequestFromContext", () => {
           issueNumber: "1",
           labelTrigger: "claude",
         },
-        githubContext: { actor },
+        githubContext: { actor, inputs: { prompt } },
       } as any,
       {
         contextData: {
           body: "A bug. @claude /deploy now",
-          bodyHTML: "<p>A bug. @claude /deploy now</p>",
           author: bodyAuthor
             ? { __typename: typename, login: bodyAuthor }
             : null,
         },
+        typedText: typed,
       } as any,
     );
 
@@ -1523,15 +1584,142 @@ describe("extractUserRequestFromContext", () => {
   });
 
   test("matches a bot's GraphQL login to its actor name", () => {
-    expect(extract("some-app", "some-app[bot]", "Bot")).toBe("/deploy now");
+    expect(extract("some-app", "some-app[bot]", { typename: "Bot" })).toBe(
+      "/deploy now",
+    );
   });
 
   test("does not treat a person as a bot with the same name", () => {
-    expect(extract("some-app", "some-app[bot]", "User")).toBeNull();
+    expect(extract("some-app", "some-app[bot]")).toBe(DEFAULT);
   });
 
-  test("ignores the body when someone else wrote it", () => {
-    expect(extract("outsider", "maintainer")).toBeNull();
+  test("ignores the body when someone else wrote it, or its author is unknown", () => {
+    expect(extract("outsider", "maintainer")).toBe(DEFAULT);
+    expect(extract(null, "maintainer")).toBe(DEFAULT);
+  });
+
+  test("has a fixed line if the typed request can't be used", () => {
+    const typed = { ...typedText, request: undefined };
+    expect(extract("maintainer", "maintainer", { typed })).toBe(DEFAULT);
+    expect(
+      extract("maintainer", "maintainer", { typed, prompt: "Review it" }),
+    ).toBe(DEFAULT);
+  });
+
+  test("doesn't attach a file that a quote mentions", () => {
+    const first = (mention: string) => {
+      const typed = { ...typedText, quotedMentions: ["alice", mention] };
+      return extract("maintainer", "maintainer", { typed });
+    };
+    const outside = [
+      "/etc/a",
+      "~/a",
+      '"a',
+      '"a b/../../c',
+      "a\\",
+      "a/../../b",
+      "../a",
+      '"a b"',
+      '"a"x',
+      "a:b",
+      "'/etc/a'",
+      "a。@/b",
+      "a/.''./.''./b",
+      "x\\..\\..\\b",
+      "src\\a.ts",
+    ];
+    for (const mention of [
+      "LICENSE",
+      "LICENSE,",
+      "LICENSEé",
+      "LICENSE.é",
+      "src/a.ts",
+      "src#L1",
+      ...outside,
+    ]) {
+      expect(first(mention)).toBe(DEFAULT);
+    }
+    // Nothing in the checkout has the name of a person, a decorator or a package
+    for (const mention of [
+      "bob,",
+      "Override",
+      "types/node",
+      "src.route('/x')",
+      "srcs",
+      '/components/ui/button";',
+    ]) {
+      expect(first(mention)).toBe("/deploy now");
+    }
+  });
+
+  test("knows the forms that paths have on Windows", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const first = (mention: string) =>
+      extract("maintainer", "maintainer", {
+        typed: { ...typedText, quotedMentions: [mention] },
+      });
+    const mentions = [
+      "/q/a",
+      "//server/a",
+      "\\\\server\\a",
+      "secret~1",
+      "z\\..\\a",
+    ];
+    try {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      for (const mention of mentions) expect(first(mention)).toBe(DEFAULT);
+      expect(first("types/node")).toBe("/deploy now");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
+  test("knows a file with a quotation mark in its name", () => {
+    const previous = process.cwd();
+    const dir = mkdtempSync(join(tmpdir(), "quoted-"));
+    try {
+      writeFileSync(join(dir, "it's.md"), "");
+      process.chdir(dir);
+      const typed = { ...typedText, quotedMentions: ["it's.md"] };
+      expect(extract("maintainer", "maintainer", { typed })).toBe(DEFAULT);
+    } finally {
+      process.chdir(previous);
+      rmSync(dir, { recursive: true });
+    }
+  });
+
+  test("has the workflow's own prompt, and nothing that other people wrote", () => {
+    const typed = { ...typedText, hasRequest: false, request: undefined };
+    const expected = `${DEFAULT}\n\nFiles that they mention: @docs/a.md`;
+    expect(
+      extract("maintainer", "maintainer", { typed, prompt: "See @docs/a.md" }),
+    ).toBe(expected);
+    expect(
+      extract("outsider", "maintainer", { prompt: "See @docs/a.md" }),
+    ).toBe(expected);
+    // Only if the person typed no request
+    const refused = { ...typedText, request: undefined };
+    expect(
+      extract("maintainer", "maintainer", {
+        typed: refused,
+        prompt: "See @docs/a.md",
+      }),
+    ).toBe(DEFAULT);
+  });
+
+  test("leaves out what quoted lines of the workflow's prompt mention", () => {
+    const typed = { ...typedText, hasRequest: false, request: undefined };
+    const prompt = "See @docs/a.md\n> @b.md\n  > c @d.md\r\n";
+    expect(extract("maintainer", "maintainer", { typed, prompt })).toBe(
+      `${DEFAULT}\n\nFiles that they mention: @docs/a.md`,
+    );
+  });
+
+  test("redacts a token", () => {
+    const typed = { ...typedText, request: `/x ghp_${"a".repeat(36)}` };
+    expect(extract("maintainer", "maintainer", { typed })).toBe(
+      "/x [REDACTED_GITHUB_TOKEN]",
+    );
   });
 
   test("uses a comment only when its author triggered the run", () => {
@@ -1551,13 +1739,9 @@ describe("extractUserRequestFromContext", () => {
             payload: { comment: { user: { login: commentAuthor } } },
           },
         } as any,
-        { contextData: {} } as any,
+        { contextData: {}, typedText } as any,
       );
     expect(fromComment("maintainer", "maintainer")).toBe("/deploy now");
-    expect(fromComment("outsider", "maintainer")).toBeNull();
-  });
-
-  test("ignores the body when its author is unknown", () => {
-    expect(extract(null, "maintainer")).toBeNull();
+    expect(fromComment("outsider", "maintainer")).toBe(DEFAULT);
   });
 });

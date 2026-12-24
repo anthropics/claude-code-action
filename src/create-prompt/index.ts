@@ -1,18 +1,19 @@
 #!/usr/bin/env bun
 
 import * as core from "@actions/core";
+import { readdirSync } from "fs";
 import { writeFile, mkdir, rm } from "fs/promises";
 import type { FetchDataResult } from "../github/data/fetcher";
 import { isSameLogin } from "../github/validation/actor";
 import {
   formatContext,
   formatBody,
-  formatTypedBody,
+  formatTypedText,
   formatComments,
   formatReviewComments,
   formatChangedFilesWithSHA,
 } from "../github/data/formatter";
-import { sanitizeContent } from "../github/utils/sanitizer";
+import { redactGitHubTokens } from "../github/utils/sanitizer";
 import {
   isIssuesEvent,
   isIssueCommentEvent,
@@ -22,7 +23,6 @@ import {
 import type { GitHubContext, ParsedGitHubContext } from "../github/context";
 import type { CommonFields, PreparedContext, EventData } from "./types";
 import { GITHUB_SERVER_URL } from "../github/api/config";
-import { extractUserRequest } from "../utils/extract-user-request";
 export type { CommonFields, PreparedContext } from "./types";
 
 const GIT_ADD_WRAPPER = `${process.env.GITHUB_ACTION_PATH}/scripts/git-add.sh`;
@@ -579,7 +579,7 @@ ${
   eventData.commentBody
     ? `
 <trigger_comment>
-${sanitizeContent(eventData.commentBody)}
+${formatTriggerComment(eventData.commentBody, context, githubData)}
 </trigger_comment>`
     : ""
 }
@@ -710,7 +710,7 @@ ${
     eventData.eventName === "pull_request_review") &&
   eventData.commentBody
     ? `<trigger_comment>
-${sanitizeContent(eventData.commentBody)}
+${formatTriggerComment(eventData.commentBody, context, githubData)}
 </trigger_comment>`
     : ""
 }
@@ -913,7 +913,7 @@ function isBodyFromActor(
 /**
  * The issue or pull request body for the prompt, as GitHub displays it. On an
  * issue or pull request event the body is the request, so if the person who
- * triggered the run wrote it, it stays as typed, like a triggering comment.
+ * triggered the run wrote it, formatTypedText treats it like a triggering comment.
  */
 function formatRequestOrBody(
   context: PreparedContext,
@@ -927,67 +927,132 @@ function formatRequestOrBody(
     eventName === "pull_request" ||
     eventName === "pull_request_target";
   return isRequest && isBodyFromActor(context, githubData)
-    ? formatTypedBody(contextData.body, imageUrlMap)
+    ? formatTypedText(
+        contextData.body,
+        githubData.typedText,
+        context.triggerPhrase,
+        imageUrlMap,
+      )
     : formatBody(contextData.body, imageUrlMap, contextData.bodyHTML);
 }
 
+function isCommentFromActor({ githubContext }: PreparedContext): boolean {
+  return isSameLogin(
+    getCommentOrReviewAuthor(githubContext),
+    githubContext?.actor,
+  );
+}
+
+function formatTriggerComment(
+  text: string,
+  context: PreparedContext,
+  { typedText, imageUrlMap }: FetchDataResult,
+): string {
+  return formatTypedText(
+    text,
+    isCommentFromActor(context) ? typedText : undefined,
+    context.triggerPhrase,
+    imageUrlMap,
+  );
+}
+
+// Claude Code expands slash commands and @ mentions in the last text block only. So
+// without a request of the person's own, this keeps it from looking for them in the
+// prompt, which has text from other people.
+const DEFAULT_REQUEST = "Please follow the instructions above.";
+
+// A command's arguments lose these.
+const QUOTATION_MARKS = /["'\\]/g;
+
 /**
- * Extracts the user's request from the prepared context and GitHub data.
+ * Whether Claude Code could attach something for what follows an @. Most in quotes and code
+ * are names of people, decorators or packages, and nothing in the checkout has such a name,
+ * or imports such as "@/components", with nothing of that name at the root of the disk.
+ * What isn't plainly one of those counts as a file.
+ */
+function canBeFile(mention: string): boolean {
+  // A name in quotation marks can go on after a space, and a command's arguments lose a
+  // backslash with the line break after it.
+  if (/^["'\\]|\\$/.test(mention)) return true;
+  return [mention.replaceAll("\\", "/"), mention].some((mention) => {
+    const name = mention.replace(QUOTATION_MARKS, "").toLowerCase();
+    const isAbsolute = name.startsWith("/");
+    const path = name.replace(/^\/+/, "");
+    const isName = /^[a-z0-9][!-~]*$/.test(path);
+    // Outside the checkout, or what isn't a file
+    if (!isName || /(?:^|\/)\.\.(?:\/|$)|:.|^agent-/.test(name)) return true;
+    // Windows also has drives' letters, servers and a short form of each name.
+    if (
+      process.platform === "win32" &&
+      /^\/+[a-z](?:\/|$)|^\/\/|~\d/.test(name)
+    ) {
+      return true;
+    }
+    return readdirSync(isAbsolute ? "/" : process.cwd()).some((entry) => {
+      const start = entry.replace(QUOTATION_MARKS, "").toLowerCase();
+      // Claude Code leaves out some of what follows a name, such as a comma.
+      return (
+        path.startsWith(start) &&
+        /^[_.()[\]~-]*(?![a-z0-9_.()[\]~-])/.test(path.slice(start.length))
+      );
+    });
+  });
+}
+
+/**
+ * The text block that follows the prompt, where Claude Code runs a slash command and
+ * attaches mentioned files.
  *
- * This is used to send the user's actual command/request as a separate
- * content block, enabling slash command processing in the CLI.
- *
- * @param context - The prepared context containing event data and trigger phrase
- * @param githubData - The fetched GitHub data containing issue/PR body content
- * @returns The extracted user request text (e.g., "/review-pr" or "fix this bug"),
- *          or null for assigned/labeled events without an explicit trigger in the body
- *
- * @example
- * // Comment event: "@claude /review-pr" -> returns "/review-pr"
- * // Issue body with "@claude fix this" -> returns "fix this"
- * // Issue assigned without @claude in body -> returns null
+ * Only the person who passed the permission check can give it one. When someone else's
+ * text triggers the run, for example by labeling another person's issue or editing their
+ * comment, that text stays ordinary context. See typed-request.ts for what a request
+ * can be.
  */
 export function extractUserRequestFromContext(
   context: PreparedContext,
   githubData: FetchDataResult,
-): string | null {
-  const { eventData, triggerPhrase } = context;
+): string {
+  const { eventData, githubContext } = context;
+  const { typedText } = githubData;
+  const isComment =
+    eventData.eventName === "issue_comment" ||
+    eventData.eventName === "pull_request_review_comment" ||
+    eventData.eventName === "pull_request_review";
+  const isTypedByActor = isComment
+    ? isCommentFromActor(context)
+    : isBodyFromActor(context, githubData);
 
-  // The request gets the highest trust in the prompt and can run slash commands,
-  // so it only comes from the person who passed the permission check. When
-  // someone else triggers the run, for example by labeling another person's
-  // issue or editing their comment, that text stays ordinary context.
-
-  // For comment events, extract from comment body
-  if (
-    "commentBody" in eventData &&
-    eventData.commentBody &&
-    (eventData.eventName === "issue_comment" ||
-      eventData.eventName === "pull_request_review_comment" ||
-      eventData.eventName === "pull_request_review")
-  ) {
-    return isSameLogin(
-      getCommentOrReviewAuthor(context.githubContext),
-      context.githubContext?.actor,
-    )
-      ? extractUserRequest(eventData.commentBody, triggerPhrase)
-      : null;
-  }
-
-  // For issue/PR events triggered by body content, extract from the body.
-  if (githubData.contextData?.body && isBodyFromActor(context, githubData)) {
-    const request = extractUserRequest(
-      githubData.contextData.body,
-      triggerPhrase,
+  if (isTypedByActor && typedText?.hasRequest) {
+    const { request, quotedMentions } = typedText;
+    const isRefused = !request || quotedMentions.some(canBeFile);
+    if (!isRefused) return redactGitHubTokens(request);
+    const reason = request
+      ? "a quote, code or a link in it mentions a file with @"
+      : typedText.isShown
+        ? "it isn't clear where that person's request starts or ends"
+        : !typedText.isRendered
+          ? "GitHub couldn't render it"
+          : "GitHub's page doesn't show all of it as that person's own words";
+    core.warning(
+      `The text after the trigger phrase isn't used as a command, and files mentioned in it aren't attached, because ${reason}. Claude still reads it. See docs/security.md in anthropics/claude-code-action.`,
     );
-    if (request) {
-      return request;
-    }
+    return DEFAULT_REQUEST;
   }
 
-  // For assigned/labeled events without explicit trigger in body,
-  // return null to indicate the full context should be used
-  return null;
+  // The workflow's own prompt can mention files. It is in the prompt already. Claude Code
+  // doesn't attach what a quoted line mentions.
+  const workflowPrompt = (githubContext?.inputs?.prompt ?? "")
+    .split("\n")
+    .filter((line) => !/^\s*>/.test(line))
+    .join("\n");
+  const files = [
+    ...workflowPrompt.matchAll(
+      /(?<=^|[\s\u3002\u3001\uFF1F\uFF01])@(?:"[^"\n]*"|[^\s@]\S*)/g,
+    ),
+  ].map(([mention]) => mention);
+  return files.length > 0
+    ? `${DEFAULT_REQUEST}\n\nFiles that they mention: ${files.join(" ")}`
+    : DEFAULT_REQUEST;
 }
 
 export async function createPrompt(
@@ -1038,12 +1103,10 @@ export async function createPrompt(
       preparedContext,
       githubData,
     );
-    if (userRequest) {
-      await writeFile(`${promptDir}/${USER_REQUEST_FILENAME}`, userRequest);
-      console.log("===== USER REQUEST =====");
-      console.log(userRequest);
-      console.log("========================");
-    }
+    await writeFile(`${promptDir}/${USER_REQUEST_FILENAME}`, userRequest);
+    console.log("===== USER REQUEST =====");
+    console.log(userRequest);
+    console.log("========================");
 
     // NOTE: these env var exports are dead — nothing reads ALLOWED_TOOLS / DISALLOWED_TOOLS.
     // The live path is modes/tag/index.ts which builds --allowedTools into claudeArgs directly.
