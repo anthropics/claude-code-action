@@ -434,6 +434,7 @@ runs:
       shell: /bin/bash --noprofile --norc -e -o pipefail {0}
       env:
         BASH_ENV: ""
+        LD_AUDIT: ""
         LD_PRELOAD: ""
         LD_LIBRARY_PATH: ""
         NODE_OPTIONS: ""
@@ -446,6 +447,7 @@ runs:
         echo "/bin" >> "$GITHUB_PATH"
         {
           echo "BASH_ENV="
+          echo "LD_AUDIT="
           echo "LD_PRELOAD="
           echo "LD_LIBRARY_PATH="
           echo "DYLD_INSERT_LIBRARIES="
