@@ -5,9 +5,6 @@ set -euo pipefail
 # updates the branch this session was set up on. That stops a prompt-injected session
 # from updating main or anyone else's branch. Tag mode records the branch in a file
 # beside this script. Elsewhere, set CLAUDE_PUSH_BRANCH.
-# A leading `+` is git's refspec force marker, not a flag, and
-# `git check-ref-format --branch` accepts it, so `origin +<ref>` would otherwise
-# slip past the checks below and rewrite the remote branch.
 # Defends against --receive-pack / --exec RCE and arbitrary-remote exfiltration
 # (H1 #3556799). `git push:*` in allowedTools permits `git push --receive-pack='sh -c ...' ext::sh`
 # which runs arbitrary shell on the Actions runner. This wrapper closes that.
