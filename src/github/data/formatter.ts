@@ -67,7 +67,7 @@ Issue Labels: ${formatLabels(issueData.labels.nodes)}`;
 
 export function formatBody(
   body: string,
-  imageUrlMap: Map<string, string>,
+  imageUrlMap?: Map<string, string>,
   bodyHTML?: string,
 ): string {
   return displayedText(body, bodyHTML, imageUrlMap);
@@ -76,10 +76,12 @@ export function formatBody(
 // A body as its author typed it.
 export function formatTypedBody(
   body: string,
-  imageUrlMap: Map<string, string>,
+  imageUrlMap?: Map<string, string>,
 ): string {
-  for (const [originalUrl, localPath] of imageUrlMap) {
-    body = body.replaceAll(originalUrl, localPath);
+  if (imageUrlMap) {
+    for (const [originalUrl, localPath] of imageUrlMap) {
+      body = body.replaceAll(originalUrl, localPath);
+    }
   }
   return sanitizeContent(body);
 }
