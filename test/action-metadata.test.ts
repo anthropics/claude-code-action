@@ -114,6 +114,12 @@ describe("action metadata", () => {
   });
 
   describe.each(["action.yml", "base-action/action.yml"])("%s", (path) => {
+    test("should pass ANTHROPIC_BEDROCK_BASE_URL through without a default", () => {
+      expect(readMetadata(path)).toMatch(
+        /^        ANTHROPIC_BEDROCK_BASE_URL: \$\{\{ env\.ANTHROPIC_BEDROCK_BASE_URL \}\}$/m,
+      );
+    });
+
     test("should turn off Bun's transpiler cache for the action's scripts", () => {
       const steps = stepsRunningScripts(path);
 
