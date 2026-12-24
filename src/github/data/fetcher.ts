@@ -505,6 +505,14 @@ export async function fetchGitHubData({
         };
       }
 
+      // Don't compute SHA for newly added files (not in base branch checkout)
+      if (file.changeType === "ADDED") {
+        return {
+          ...file,
+          sha: "added",
+        };
+      }
+
       try {
         // Use git hash-object to compute the SHA for the current file content, as it is
         // on disk. The filters that git's config sets haven't been checked yet.
