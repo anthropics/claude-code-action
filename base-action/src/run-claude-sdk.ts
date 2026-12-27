@@ -15,6 +15,7 @@ export type ClaudeRunResult = {
   sessionId?: string;
   conclusion: "success" | "failure";
   structuredOutput?: string;
+  finalResponse?: string;
 };
 
 /** Filename for the user request file, written by prompt generation */
@@ -303,6 +304,10 @@ export async function runClaudeWithSdk(
   const isSuccess =
     resultMessage.subtype === "success" && !resultMessage.is_error;
   result.conclusion = isSuccess ? "success" : "failure";
+
+  if (isSuccess && "result" in resultMessage) {
+    result.finalResponse = resultMessage.result;
+  }
 
   // Handle structured output
   if (hasJsonSchema) {

@@ -84,6 +84,7 @@ describe("runClaudeWithSdk", () => {
       type: "result",
       subtype: "success",
       is_error: false,
+      result: "Review complete.",
       duration_ms: 434,
       num_turns: 1,
       total_cost_usd: 1.23,
@@ -118,7 +119,10 @@ describe("runClaudeWithSdk", () => {
           showFullOutput: false,
           hasJsonSchema: false,
         }),
-      ).resolves.toMatchObject({ conclusion: "success" });
+      ).resolves.toMatchObject({
+        conclusion: "success",
+        finalResponse: "Review complete.",
+      });
 
       const sanitizedResult = consoleLogSpy.mock.calls
         .map(([message]) => message)

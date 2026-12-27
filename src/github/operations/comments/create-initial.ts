@@ -20,10 +20,19 @@ export async function createInitialComment(
   octokit: Octokit,
   context: ParsedGitHubContext,
 ) {
-  const { owner, repo } = context.repository;
+  return publishTrackingComment(octokit, context);
+}
 
-  const jobRunLink = createJobRunLink(owner, repo, context.runId);
-  const initialBody = createCommentBody(jobRunLink);
+/** Publish the completed body directly when progress updates were deferred. */
+export async function publishTrackingComment(
+  octokit: Octokit,
+  context: ParsedGitHubContext,
+  finalBody?: string,
+) {
+  const { owner, repo } = context.repository;
+  const body =
+    finalBody ??
+    createCommentBody(createJobRunLink(owner, repo, context.runId));
 
   try {
     let response;
@@ -43,7 +52,7 @@ export async function createInitialComment(
         const botNameMatch =
           comment.user?.type === "Bot" &&
           comment.user?.login.toLowerCase().includes("claude");
-        const bodyMatch = comment.body === initialBody;
+        const bodyMatch = finalBody === undefined && comment.body === body;
 
         return idMatch || botNameMatch || bodyMatch;
       });
@@ -52,7 +61,7 @@ export async function createInitialComment(
           owner,
           repo,
           comment_id: existingComment.id,
-          body: initialBody,
+          body,
         });
       } else {
         // Create new comment if no existing one found
@@ -60,7 +69,7 @@ export async function createInitialComment(
           owner,
           repo,
           issue_number: context.entityNumber,
-          body: initialBody,
+          body,
         });
       }
     } else if (isPullRequestReviewCommentEvent(context)) {
@@ -70,7 +79,7 @@ export async function createInitialComment(
         repo,
         pull_number: context.entityNumber,
         comment_id: context.payload.comment.id,
-        body: initialBody,
+        body,
       });
     } else {
       // For all other cases (issues, issue comments, or missing comment_id)
@@ -78,16 +87,18 @@ export async function createInitialComment(
         owner,
         repo,
         issue_number: context.entityNumber,
-        body: initialBody,
+        body,
       });
     }
 
     // Output the comment ID for downstream steps using GITHUB_OUTPUT
     const githubOutput = process.env.GITHUB_OUTPUT!;
     appendFileSync(githubOutput, `claude_comment_id=${response.data.id}\n`);
-    console.log(`✅ Created initial comment with ID: ${response.data.id}`);
+    console.log(`✅ Published tracking comment with ID: ${response.data.id}`);
     return response.data;
   } catch (error) {
+    // Do not retry an ambiguous write or append a duplicate after an output error.
+    if (finalBody !== undefined) throw error;
     console.error("Error in initial comment:", error);
 
     // Always fall back to regular issue comment if anything fails
@@ -96,7 +107,7 @@ export async function createInitialComment(
         owner,
         repo,
         issue_number: context.entityNumber,
-        body: initialBody,
+        body,
       });
 
       const githubOutput = process.env.GITHUB_OUTPUT!;

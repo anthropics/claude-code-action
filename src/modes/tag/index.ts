@@ -41,11 +41,13 @@ export async function prepareTagMode({
   octokit,
   githubToken,
   isUntrustedPr,
+  onCommentDeferred,
 }: {
   context: GitHubContext;
   octokit: Octokits;
   githubToken: string;
   isUntrustedPr: boolean;
+  onCommentDeferred?: () => void;
 }) {
   // Tag mode only handles entity-based events
   if (!isEntityContext(context)) {
@@ -55,9 +57,16 @@ export async function prepareTagMode({
   // Check if actor is human
   await checkHumanActor(octokit.rest, context);
 
-  // Create initial tracking comment
-  const commentData = await createInitialComment(octokit.rest, context);
-  const commentId = commentData.id;
+  // Defer the tracking comment when only the final result is requested.
+  const skipInitialComment =
+    context.inputs.trackProgress && context.inputs.skipInitialComment;
+
+  const commentId = skipInitialComment
+    ? undefined
+    : (await createInitialComment(octokit.rest, context)).id;
+
+  // Only schedule a final comment after actor validation has passed.
+  if (skipInitialComment) onCommentDeferred?.();
 
   const triggerTime = await resolveTriggerTimestamp(context, octokit);
   const originalTitle = extractOriginalTitle(context);
@@ -93,13 +102,15 @@ export async function prepareTagMode({
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    await updateClaudeComment(octokit.rest, {
-      owner: context.repository.owner,
-      repo: context.repository.repo,
-      commentId,
-      body: message,
-      isPullRequestReviewComment: isPullRequestReviewCommentEvent(context),
-    }).catch((e) => console.error(`Failed to update tracking comment: ${e}`));
+    if (commentId !== undefined) {
+      await updateClaudeComment(octokit.rest, {
+        owner: context.repository.owner,
+        repo: context.repository.repo,
+        commentId,
+        body: message,
+        isPullRequestReviewComment: isPullRequestReviewCommentEvent(context),
+      }).catch((e) => console.error(`Failed to update tracking comment: ${e}`));
+    }
     throw error;
   }
 
@@ -180,7 +191,9 @@ export async function prepareTagMode({
     "Grep",
     "LS",
     "Read",
-    "mcp__github_comment__update_claude_comment",
+    ...(commentId !== undefined
+      ? ["mcp__github_comment__update_claude_comment"]
+      : []),
     "mcp__github_ci__get_ci_status",
     "mcp__github_ci__get_workflow_run_details",
     "mcp__github_ci__download_job_log",
@@ -211,7 +224,7 @@ export async function prepareTagMode({
     repo: context.repository.repo,
     branch: sessionBranch,
     baseBranch: branchInfo.baseBranch,
-    claudeCommentId: commentId.toString(),
+    claudeCommentId: commentId?.toString(),
     allowedTools: Array.from(new Set(tagModeTools)),
     mode: "tag",
     context,

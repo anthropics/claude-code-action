@@ -211,6 +211,8 @@ async function run() {
 
   let githubToken: string | undefined;
   let commentId: number | undefined;
+  let commentDeferred = false;
+  let finalResponse: string | undefined;
   let claudeBranch: string | undefined;
   let baseBranch: string | undefined;
   let executionFile: string | undefined;
@@ -382,6 +384,9 @@ async function run() {
             octokit,
             githubToken,
             isUntrustedPr: hooksOff,
+            onCommentDeferred: () => {
+              commentDeferred = true;
+            },
           })
         : await prepareAgentMode({ context, octokit, githubToken });
 
@@ -560,6 +565,9 @@ async function run() {
 
     claudeSuccess = claudeResult.conclusion === "success";
     executionFile = claudeResult.executionFile;
+    if (commentDeferred && claudeSuccess) {
+      finalResponse = claudeResult.finalResponse;
+    }
 
     // Set action-level outputs
     if (claudeResult.executionFile) {
@@ -592,7 +600,7 @@ async function run() {
 
     // Update tracking comment
     if (
-      commentId &&
+      (commentId !== undefined || commentDeferred) &&
       context &&
       isEntityContext(context) &&
       githubToken &&
@@ -601,6 +609,7 @@ async function run() {
       try {
         await updateCommentLink({
           commentId,
+          finalResponse,
           githubToken,
           claudeBranch,
           baseBranch: baseBranch || context.repository.default_branch || "main",
@@ -615,7 +624,11 @@ async function run() {
           restoredConfigPaths,
         });
       } catch (error) {
-        console.error("Error updating comment with job link:", error);
+        if (commentDeferred) {
+          core.setFailed("Could not publish the final tracking comment.");
+        } else {
+          console.error("Error updating comment with job link:", error);
+        }
       }
     }
 

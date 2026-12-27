@@ -2,7 +2,7 @@ import type { GitHubContext } from "../github/context";
 
 export type CommonFields = {
   repository: string;
-  claudeCommentId: string;
+  claudeCommentId: string | undefined;
   triggerPhrase: string;
   triggerUsername?: string;
   triggerUserId?: number;

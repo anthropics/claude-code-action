@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 
+import { publishTrackingComment } from "../github/operations/comments/create-initial";
+import { redactSecrets, sanitizeContent } from "../github/utils/sanitizer";
 import { createOctokit } from "../github/api/client";
 import type { Octokits } from "../github/api/client";
 import * as fs from "fs/promises";
@@ -19,7 +21,8 @@ import { updateClaudeComment } from "../github/operations/comments/update-claude
 import { encodeBranchNameForUrl } from "../github/operations/comments/common";
 
 export type UpdateCommentLinkParams = {
-  commentId: number;
+  commentId: number | undefined;
+  finalResponse?: string;
   githubToken: string;
   claudeBranch?: string;
   baseBranch: string;
@@ -39,27 +42,13 @@ export type UpdateCommentLinkParams = {
   restoredConfigPaths?: string[];
 };
 
-export async function updateCommentLink(
-  params: UpdateCommentLinkParams,
-): Promise<void> {
-  const {
-    commentId,
-    claudeBranch,
-    baseBranch,
-    triggerUsername,
-    context,
-    octokit,
-    useCommitSigning,
-    restoredConfigPaths = [],
-  } = params;
-
+async function fetchCommentBody(
+  octokit: Octokits,
+  context: ParsedGitHubContext,
+  commentId: number,
+) {
   const { owner, repo } = context.repository;
-
-  const serverUrl = GITHUB_SERVER_URL;
-  const jobUrl = `${serverUrl}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
-
   let comment;
-  let isPRReviewComment = false;
 
   try {
     // GitHub has separate ID namespaces for review comments and issue comments
@@ -73,7 +62,6 @@ export async function updateCommentLink(
         comment_id: commentId,
       });
       comment = prComment;
-      isPRReviewComment = true;
       console.log("Successfully fetched as PR review comment");
     }
 
@@ -86,7 +74,6 @@ export async function updateCommentLink(
         comment_id: commentId,
       });
       comment = issueComment;
-      isPRReviewComment = false;
       console.log("Successfully fetched as issue comment");
     }
   } catch (finalError) {
@@ -114,7 +101,36 @@ export async function updateCommentLink(
     throw finalError;
   }
 
-  const currentBody = comment.body ?? "";
+  return comment.body ?? "";
+}
+
+export async function updateCommentLink(
+  params: UpdateCommentLinkParams,
+): Promise<void> {
+  const {
+    commentId,
+    claudeBranch,
+    baseBranch,
+    triggerUsername,
+    context,
+    octokit,
+    useCommitSigning,
+    restoredConfigPaths = [],
+  } = params;
+
+  const { owner, repo } = context.repository;
+
+  const serverUrl = GITHUB_SERVER_URL;
+  const jobUrl = `${serverUrl}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+
+  const isPRReviewComment = isPullRequestReviewCommentEvent(context);
+  const currentBody =
+    commentId === undefined
+      ? params.claudeSuccess
+        ? redactSecrets(sanitizeContent(params.finalResponse ?? "")).trim() ||
+          "Claude completed without a text response."
+        : ""
+      : await fetchCommentBody(octokit, context, commentId);
 
   // Check if we need to add branch link for new branches
   const { shouldDeleteBranch, branchLink } = await checkAndCommitOrDeleteBranch(
@@ -227,6 +243,11 @@ export async function updateCommentLink(
   };
 
   const updatedBody = updateCommentBody(commentInput);
+
+  if (commentId === undefined) {
+    await publishTrackingComment(octokit.rest, context, updatedBody);
+    return;
+  }
 
   try {
     await updateClaudeComment(octokit.rest, {
