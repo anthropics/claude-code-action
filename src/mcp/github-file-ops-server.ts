@@ -221,8 +221,14 @@ server.tool(
       const validatedFiles = await Promise.all(
         files.map(async (filePath) => {
           const fullPath = await validatePathWithinRepo(filePath, REPO_DIR);
-          // Calculate the relative path for the git tree entry from the canonical root
-          const relativePath = relative(realRepoDir, fullPath);
+          // Preserve the logical repo-relative path for in-repo symlinks (e.g., docs/README.md -> ../README.md)
+          // while still supporting callers that pass canonical paths under a symlinked REPO_DIR.
+          const resolvedFilePath = resolve(resolvedRepoDir, filePath);
+          const relativePath =
+            resolvedFilePath === resolvedRepoDir ||
+            resolvedFilePath.startsWith(resolvedRepoDir + sep)
+              ? relative(resolvedRepoDir, resolvedFilePath)
+              : relative(realRepoDir, fullPath);
           return { fullPath, relativePath };
         }),
       );
@@ -439,11 +445,13 @@ server.tool(
       const processedPaths = await Promise.all(
         paths.map(async (filePath) => {
           const fullPath = await validatePathWithinRepo(filePath, REPO_DIR);
-          const root =
-            fullPath === realRepoDir || fullPath.startsWith(realRepoDir + sep)
-              ? realRepoDir
-              : resolvedRepoDir;
-          return relative(root, fullPath);
+          // Preserve the logical repo-relative path for in-repo symlinks while still
+          // supporting callers that pass canonical paths under a symlinked REPO_DIR.
+          const resolvedFilePath = resolve(resolvedRepoDir, filePath);
+          return resolvedFilePath === resolvedRepoDir ||
+            resolvedFilePath.startsWith(resolvedRepoDir + sep)
+            ? relative(resolvedRepoDir, resolvedFilePath)
+            : relative(realRepoDir, fullPath);
         }),
       );
       checkCommitPaths(processedPaths, {
