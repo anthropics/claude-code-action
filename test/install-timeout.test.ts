@@ -88,78 +88,30 @@ describe("runInstallCommand", () => {
     }
   });
 
-  async function startBunInstall(command: string, killGraceMs: number) {
-    const entry = join(import.meta.dir, "../src/entrypoints/run");
-    const script = `import { runInstallCommand } from ${JSON.stringify(entry)};
-      await runInstallCommand(${JSON.stringify(command)}, 60000, ${killGraceMs});`;
-    const bun = Bun.spawn([process.execPath, "-e", script], {
-      stdio: ["ignore", "ignore", "ignore"],
-    });
-
-    const deadline = Date.now() + 8000;
-    while (!existsSync(pidFile) || !readFileSync(pidFile, "utf8").trim()) {
-      if (Date.now() > deadline) throw new Error("install never started");
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    return bun;
-  }
-
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    it(`forwards ${signal} to the install and still terminates Bun`, async () => {
-      const bun = await startBunInstall(
-        `echo $$ > "${pidFile}"; exec sleep 30`,
-        KILL_GRACE_MS,
-      );
+    it(`is stopped by onCancel when the run gets ${signal}`, async () => {
+      const root = join(import.meta.dir, "..");
+      const command = `sh -c 'trap "" INT TERM; echo $$ > "${pidFile}"; exec sleep 30' & wait`;
+      const script = `
+        import { onCancel } from ${JSON.stringify(join(root, "base-action/src/cancel"))};
+        import { runInstallCommand } from ${JSON.stringify(join(root, "src/entrypoints/run"))};
+        onCancel([]);
+        await runInstallCommand(${JSON.stringify(command)});`;
+      const bun = Bun.spawn([process.execPath, "-e", script], {
+        stdio: ["ignore", "ignore", "ignore"],
+      });
+      const deadline = Date.now() + 8000;
+      while (!existsSync(pidFile) || !readFileSync(pidFile, "utf8").trim()) {
+        if (Date.now() > deadline) throw new Error("install never started");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
 
       bun.kill(signal);
-      await bun.exited;
 
-      expect(bun.signalCode).toBe(signal);
-      expect(await waitForExit(readPid())).toBe(true);
-    }, 15_000);
-
-    it(`kills a descendant that ignores a forwarded ${signal}`, async () => {
-      const bun = await startBunInstall(
-        `sh -c 'trap "" INT TERM; echo $$ > "${pidFile}"; exec sleep 30' & wait`,
-        KILL_GRACE_MS,
-      );
-
-      bun.kill(signal);
-      await bun.exited;
-
-      expect(bun.signalCode).toBe(signal);
-      expect(await waitForExit(readPid())).toBe(true);
-    }, 15_000);
-
-    it(`escalates when bash ignores repeated ${signal}`, async () => {
-      const bun = await startBunInstall(
-        `trap '' INT TERM; echo $$ > "${pidFile}"; sleep 30`,
-        KILL_GRACE_MS,
-      );
-
-      bun.kill(signal);
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      bun.kill(signal);
-      await bun.exited;
-
-      expect(bun.signalCode).toBe(signal);
+      expect(await bun.exited).toBe(130);
       expect(await waitForExit(readPid())).toBe(true);
     }, 15_000);
   }
-
-  it("removes signal listeners after every outcome", async () => {
-    const before = process.listenerCount("SIGTERM");
-
-    await runInstallCommand("exit 0", TIMEOUT_MS, KILL_GRACE_MS);
-    await expect(
-      runInstallCommand("exit 3", TIMEOUT_MS, KILL_GRACE_MS),
-    ).rejects.toThrow("exit code 3");
-    await expect(
-      runInstallCommand("exec sleep 30", TIMEOUT_MS, KILL_GRACE_MS),
-    ).rejects.toThrow("timed out");
-
-    expect(process.listenerCount("SIGTERM")).toBe(before);
-  });
 
   it("rejects a child that handles SIGTERM and exits 0 after the deadline", async () => {
     await expect(

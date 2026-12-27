@@ -110,7 +110,8 @@ const INSTALL_KILL_GRACE_MS = 10_000;
  * the retry loop instead of hanging until the job times out.
  *
  * The pipeline gets its own process group because signalling only `bash` would
- * leave `curl` and the installer running alongside the next attempt.
+ * leave `curl` and the installer running alongside the next attempt. A cancelled
+ * run still stops it, because onCancel() goes by process tree and not by group.
  */
 export function runInstallCommand(
   command: string,
@@ -137,46 +138,20 @@ export function runInstallCommand(
     };
 
     let timedOut = false;
-    let receivedSignal: NodeJS.Signals | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
-    const terminate = (signal: NodeJS.Signals) => {
-      signalInstall(signal);
-      killTimer ??= setTimeout(() => signalInstall("SIGKILL"), killGraceMs);
-    };
-
     const deadline = setTimeout(() => {
       timedOut = true;
-      terminate("SIGTERM");
+      signalInstall("SIGTERM");
+      killTimer = setTimeout(() => signalInstall("SIGKILL"), killGraceMs);
     }, timeoutMs);
-
-    // The detached group no longer receives signals sent to Bun's own group, so
-    // pass them on. Bun stays alive until the group has exited so the SIGKILL
-    // escalation can run, then cleanup() re-raises the signal.
-    const forwardedSignals: NodeJS.Signals[] = useProcessGroup
-      ? ["SIGINT", "SIGTERM", "SIGHUP"]
-      : [];
-    const onSignal = (signal: NodeJS.Signals) => {
-      receivedSignal = signal;
-      clearTimeout(deadline);
-      terminate(signal);
-    };
-    for (const signal of forwardedSignals) {
-      process.on(signal, onSignal);
-    }
 
     const cleanup = () => {
       clearTimeout(deadline);
       clearTimeout(killTimer);
-      for (const signal of forwardedSignals) {
-        process.off(signal, onSignal);
-      }
-      if (receivedSignal) {
-        process.kill(process.pid, receivedSignal);
-      }
     };
 
     child.on("close", (code) => {
-      if (timedOut || receivedSignal) {
+      if (timedOut) {
         // bash can exit while a descendant ignores the signal.
         signalInstall("SIGKILL");
       }
