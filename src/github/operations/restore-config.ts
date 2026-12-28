@@ -1,14 +1,17 @@
 import * as core from "@actions/core";
 import { execFileSync } from "child_process";
+import { randomUUID } from "crypto";
 import {
   appendFileSync,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -52,7 +55,12 @@ type TrackedPaths = { files: Set<string>; dirs: Set<string> };
 // links into one are recorded as placeholders.
 function listTrackedPaths(): TrackedPaths {
   const gitPathList = (args: string[]) =>
-    execFileSync("git", args, { encoding: "utf8", maxBuffer: Infinity })
+    execFileSync("git", args, {
+      encoding: "utf8",
+      maxBuffer: Infinity,
+      // Git's warnings can name files.
+      stdio: ["ignore", "pipe", "pipe"],
+    })
       .split("\0")
       .filter(Boolean);
   const modified = new Set(
@@ -208,6 +216,61 @@ function snapshotSensitivePath(
   }
 }
 
+/** File systems can ignore case. */
+const isPackageJson = (name: Buffer): boolean =>
+  /^package\.json$/i.test(name.toString().normalize("NFKC"));
+
+const isTaken = (path: Buffer): boolean =>
+  lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+
+function freePath(path: Buffer): Buffer {
+  for (let i = 2; ; i++) {
+    const free = Buffer.concat([path, Buffer.from(`-${i}`)]);
+    if (!isTaken(free)) return free;
+  }
+}
+
+/**
+ * The path for a review copy. A package.json gets another name, so that npm doesn't take
+ * it for one of this repository's packages. It always gets the same one: another file
+ * that has it makes way. Nothing that is there is lost.
+ */
+export function reviewCopyPath(path: Buffer, content?: Buffer): Buffer {
+  const isRenamed = isPackageJson(path.subarray(path.lastIndexOf("/") + 1));
+  const copy = isRenamed ? Buffer.concat([path, Buffer.from(".txt")]) : path;
+  if (!isTaken(copy)) return copy;
+  if (
+    content &&
+    lstatSync(copy).isFile() &&
+    readFileSync(copy).equals(content)
+  ) {
+    return copy;
+  }
+  if (!isRenamed) return freePath(copy);
+  renameSync(copy, freePath(copy));
+  return copy;
+}
+
+/** Gives the review copies in a directory that need another name that name. */
+function renamePackageJsonCopies(dir: Buffer): void {
+  const pathOf = (name: Buffer) => Buffer.concat([dir, Buffer.from("/"), name]);
+  for (const name of readdirSync(dir, { encoding: "buffer" })) {
+    if (!isPackageJson(name)) continue;
+    const path = pathOf(name);
+    try {
+      renameSync(path, reviewCopyPath(path));
+    } catch {
+      // The new name can be too long.
+      core.warning("Left out a package.json from the copies for review");
+      rmSync(path, { recursive: true, force: true });
+    }
+  }
+  for (const name of readdirSync(dir, { encoding: "buffer" })) {
+    const path = pathOf(name);
+    if (lstatSync(path).isDirectory()) renamePackageJsonCopies(path);
+  }
+}
+
 export function ensureClaudePrExcludedFromGit(): void {
   const excludePath = execFileSync(
     "git",
@@ -291,6 +354,341 @@ export function fetchBranch(branch: string): void {
   fetchRef(`+refs/heads/${branch}:refs/remotes/origin/${branch}`, 1);
 }
 
+// A .gitattributes that a sparse checkout leaves out stays marked as left out while
+// useAttributesFrom has one on disk.
+const KEEP_SPARSE = ["-c", "sparse.expectFilesOutsideOfPatterns=true"];
+
+// File names can be any bytes. Latin-1 keeps each one intact.
+function gitBytes(args: string[], input = ""): Buffer {
+  return execFileSync("git", [...KEEP_SPARSE, ...args], {
+    input: Buffer.from(input, "latin1"),
+    stdio: ["pipe", "pipe", "pipe"],
+    maxBuffer: Infinity,
+  });
+}
+
+const listSensitive = (args: string[], paths = SENSITIVE_PATHS): string[] =>
+  gitBytes([...args, "-z", "--", ...paths])
+    .toString("latin1")
+    .split("\0")
+    .filter(Boolean);
+
+const isAttributesFile = (path: string): boolean =>
+  path.endsWith("/.gitattributes");
+
+/** The filter that git applies to each file. */
+function filtersOf(paths: string[]): Map<string, string> {
+  if (paths.length === 0) return new Map();
+  const fields = gitBytes(
+    ["check-attr", "-z", "--stdin", "filter"],
+    paths.map((path) => `${path}\0`).join(""),
+  )
+    .toString("latin1")
+    .split("\0");
+  // "<path> filter <value>", each ended by a NUL
+  return new Map(
+    paths.map((_, i) => [fields[i * 3]!, fields[i * 3 + 2]!] as const),
+  );
+}
+
+// What check-attr prints if a file has no filter, and also if its filter has that name.
+const MAYBE_NO_FILTER = ["unspecified", "unset", "set"];
+
+/** Whether git runs a program that can change files as it writes them. */
+function changesFiles(filter: string): boolean {
+  return ["smudge", "process"].some((key) => {
+    try {
+      const command = gitBytes(["config", "--get", `filter.${filter}.${key}`]);
+      return !["", "cat"].includes(command.toString().trim());
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Whether a filter changed a file, beyond the conversions that git does itself, such
+ * as of line endings. The attributes that it was written with must be in place.
+ */
+function isChangedByFilter(path: string, oid: string, filter: string): boolean {
+  const content = readFileSync(Buffer.from(path, "latin1"));
+  if (content.equals(gitBytes(["cat-file", "blob", oid]))) return false;
+
+  const [name, file] = [filter, path].map((text) => {
+    const bytes = Buffer.from(text, "latin1");
+    // Arguments can't hold other bytes.
+    return bytes.equals(Buffer.from(bytes.toString()))
+      ? bytes.toString()
+      : undefined;
+  });
+  if (name === undefined) return true;
+  if (!changesFiles(name)) return false;
+  // For -c, the name ends at the first "=", so this filter can't be turned off.
+  if (file === undefined || name.includes("=")) return true;
+
+  const prefix = gitBytes(["rev-parse", "--show-prefix"])
+    .toString()
+    .replace(/\r?\n$/, "");
+  const unfiltered = gitBytes([
+    ...["smudge=", "process=", "required=false"].flatMap((setting) => [
+      "-c",
+      `filter.${name}.${setting}`,
+    ]),
+    "cat-file",
+    "--filters",
+    `--path=${prefix}${file}`,
+    oid,
+  ]);
+  return !content.equals(unfiltered);
+}
+
+/**
+ * The restored files that the base branch's filters changed, with their filters. Its
+ * attributes must be in place.
+ */
+function filesChangedByFilters(ref: string): Map<string, string> {
+  const files = listSensitive(["ls-tree", "-r", ref]).flatMap((entry) => {
+    const [info = "", path = ""] = entry.split(/\t(.*)/s);
+    const [mode = "", , oid = ""] = info.split(" ");
+    return mode.startsWith("100") &&
+      lstatSync(Buffer.from(path, "latin1"), {
+        throwIfNoEntry: false,
+      })?.isFile()
+      ? [{ path, oid }]
+      : [];
+  });
+  const filters = filtersOf(files.map(({ path }) => path));
+  // Git LFS keeps large files elsewhere, so what it writes isn't secret.
+  const notSecret = [
+    "lfs",
+    ...MAYBE_NO_FILTER.filter((name) => !changesFiles(name)),
+  ];
+  return new Map(
+    files.flatMap(({ path, oid }) => {
+      const filter = filters.get(path)!;
+      return !notSecret.includes(filter) && isChangedByFilter(path, oid, filter)
+        ? [[path, filter] as const]
+        : [];
+    }),
+  );
+}
+
+/**
+ * Whether git reads attributes for any of the files from a .gitattributes that is only
+ * in the index. `git add` drops those in the folders that it covers, so one that covers
+ * some folders can leave any mix of them. It keeps those that a sparse checkout leaves
+ * out, which aren't listed here.
+ */
+function hasDroppableAttributes(paths: string[]): boolean {
+  return gitBytes([
+    "ls-files",
+    "--deleted",
+    "-z",
+    "--",
+    ":(top,glob)**/.gitattributes",
+  ])
+    .toString("latin1")
+    .split("\0")
+    .filter(Boolean)
+    .map((file) => posix.dirname(file))
+    .some((dir) =>
+      paths.some(
+        (path) =>
+          posix.relative(dir, posix.dirname(path)).split("/")[0] !== "..",
+      ),
+    );
+}
+
+/**
+ * Throws if git could now store a file that the base branch's filter changed, as one
+ * that decrypts does, without that filter.
+ */
+function checkFilters(baseBranch: string, changed: Map<string, string>): void {
+  const paths = [...changed.keys()];
+  if (paths.length === 0) return;
+  const unclear = MAYBE_NO_FILTER.find((name) =>
+    [...changed.values()].includes(name),
+  );
+  if (unclear) {
+    throw new Error(
+      `${baseBranch} uses a filter named "${unclear}" for Claude's config. Git reports that name for files without a filter too, so this can't check that a commit would use the filter. Give the filter another name.`,
+    );
+  }
+  // First, because the filters can be right only thanks to such a file.
+  if (hasDroppableAttributes(paths)) {
+    throw new Error(
+      `A .gitattributes file in or above a folder of Claude's config is in git's index but not on disk, so a commit could drop it and store that config unfiltered. Make sure that ${baseBranch} has the file too or that the pull request doesn't, for example by updating the pull request if its base branch no longer has it. If an earlier step deleted the file, restore it.`,
+    );
+  }
+  const current = filtersOf(paths);
+  if (paths.some((path) => current.get(path) !== changed.get(path))) {
+    throw new Error(
+      `The pull request's .gitattributes has other filters for Claude's config than ${baseBranch}, so a commit could store that config unfiltered. Use the same filters for these files as ${baseBranch}, for example by updating the pull request.`,
+    );
+  }
+}
+
+/**
+ * Whether `ref` has files at a sensitive path, apart from unchanged ones that a sparse
+ * checkout leaves out. Checkout fails if there are none.
+ */
+function hasFilesToRestore(ref: string, path: string): boolean {
+  // "<tag> <mode> <oid> <stage>\t<path>" and "<mode> <type> <oid>\t<path>"
+  const parse = (entry: string) => {
+    const [info = "", name = ""] = entry.split(/\t(.*)/s);
+    return { fields: info.split(" "), name };
+  };
+  const leftOut = new Set(
+    listSensitive(["ls-files", "-t", "--stage"], [path])
+      .map(parse)
+      .filter(({ fields }) => fields[0] === "S")
+      .map(({ fields, name }) => `${fields[1]} ${fields[2]} ${name}`),
+  );
+  return listSensitive(["ls-tree", "-r", ref], [path])
+    .map(parse)
+    .some(
+      ({ fields: [mode, , oid], name }) =>
+        !leftOut.has(`${mode} ${oid} ${name}`),
+    );
+}
+
+/** Checks out a sensitive path, which stays deleted if there is nothing to restore. */
+function checkOutPath(ref: string, baseBranch: string, path: string): void {
+  const checkOut = (...config: string[]) =>
+    execFileSync(
+      "git",
+      [...KEEP_SPARSE, ...config, "checkout", ref, "--", path],
+      // Filters can write a lot.
+      { stdio: "pipe", maxBuffer: Infinity },
+    );
+  try {
+    checkOut();
+    return;
+  } catch {
+    if (!hasFilesToRestore(ref, path)) return;
+  }
+  // A post-checkout hook that fails also makes a checkout fail that worked. Any other
+  // failure can leave out hooks and deny rules, and the run must not go on without them.
+  try {
+    checkOut("-c", "core.hooksPath=/dev/null");
+  } catch {
+    throw new Error(
+      `Could not restore Claude's config from ${baseBranch}. Check that git can write these files in this job, including any filters that the branch's .gitattributes sets for them, such as Git LFS.`,
+    );
+  }
+}
+
+type BaseAttributes = {
+  /** Index entries that were removed, for the caller's `git reset` to bring back. */
+  removed: string[];
+  putBack: () => void;
+};
+
+/**
+ * Makes `git checkout <ref> -- <path>` write the sensitive paths, which must be gone
+ * from disk, with the .gitattributes files of `ref` and not the checked-out commit's.
+ * That command reads each one from disk, or from the index if it isn't on disk.
+ * If this throws, the run stops, because without the config it would go on without
+ * its hooks and deny rules.
+ */
+function useAttributesFrom(ref: string): BaseAttributes {
+  // The files above the sensitive paths, from the working directory up to the root of
+  // the repository, where they differ.
+  const prefix = gitBytes(["rev-parse", "--show-prefix"])
+    .toString()
+    .replace(/\r?\n$/, "");
+  const depth = prefix.split("/").length - 1;
+  const files = Array.from({ length: depth + 1 }, (_, up) => {
+    const path = `${"../".repeat(up)}.gitattributes`;
+    const inRepo = posix.join(prefix, path);
+    const [mode = "", , oid] = gitBytes([
+      "ls-tree",
+      "--full-tree",
+      ref,
+      "--",
+      inRepo,
+    ])
+      .toString()
+      .split(/\s/);
+    // Git ignores one that is a link. An empty file keeps git from using the index's.
+    const content =
+      oid && mode.startsWith("100")
+        ? gitBytes(["cat-file", "blob", oid])
+        : Buffer.alloc(0);
+    const stats = lstatSync(path, { throwIfNoEntry: false });
+    const isSame = stats
+      ? stats.isFile() && readFileSync(path).equals(content)
+      : !oid && gitBytes(["ls-files", "--", path]).length === 0;
+    return { path, content, isSame, backup: `${path}-${randomUUID()}` };
+  }).filter(({ isSame }) => !isSame);
+
+  // Below them, checkout uses the files of `ref`, but it keeps index entries that `ref`
+  // doesn't have.
+  const inRef = new Set(listSensitive(["ls-tree", "-r", "--name-only", ref]));
+  const removed = listSensitive(["ls-files"]).filter(
+    (path) => isAttributesFile(path) && !inRef.has(path),
+  );
+
+  const replaced: typeof files = [];
+  const putBack = () => {
+    const errors: unknown[] = [];
+    for (const { path, backup } of replaced) {
+      try {
+        rmSync(path, { recursive: true, force: true });
+        if (lstatSync(backup, { throwIfNoEntry: false })) {
+          renameSync(backup, path);
+        }
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length > 0) throw errors[0];
+  };
+  try {
+    for (const file of files) {
+      if (lstatSync(file.path, { throwIfNoEntry: false })) {
+        renameSync(file.path, file.backup);
+      }
+      replaced.push(file);
+      writeFileSync(file.path, file.content, { flag: "wx" });
+    }
+    if (removed.length > 0) {
+      gitBytes(
+        ["update-index", "--force-remove", "-z", "--stdin"],
+        removed.map((path) => `${path}\0`).join(""),
+      );
+    }
+  } catch (error) {
+    try {
+      putBack();
+    } catch {
+      // The first error says why.
+    }
+    throw error;
+  }
+  return { removed, putBack };
+}
+
+/**
+ * `git checkout <ref> -- <path>` stages the restored files. Unstage so the revert
+ * doesn't silently leak into commits the CLI makes later. This also brings back the
+ * index entries that useAttributesFrom removed.
+ */
+function unstageSensitivePaths(hasRemovedEntries: boolean): void {
+  try {
+    execFileSync("git", ["reset", "--", ...SENSITIVE_PATHS], {
+      stdio: "pipe",
+      maxBuffer: Infinity,
+    });
+  } catch {
+    // Nothing was staged, or paths don't exist on HEAD — either is fine. But a
+    // commit would delete the PR's files whose entries were removed.
+    if (hasRemovedEntries) {
+      throw new Error("Could not put the pull request's index entries back");
+    }
+  }
+}
+
 /**
  * Restores security-sensitive config paths from the PR base branch, or from the
  * branch that chooseConfigBranch picks in its place.
@@ -351,6 +749,7 @@ export function restoreConfigFromBase(baseBranch: string): string[] {
     }
   }
   if (existsSync(".claude-pr")) {
+    renamePackageJsonCopies(Buffer.from(".claude-pr"));
     console.log(
       "Preserved PR's sensitive paths -> .claude-pr/ for review agents (not executed)",
     );
@@ -363,35 +762,41 @@ export function restoreConfigFromBase(baseBranch: string): string[] {
   // attempt to fetch submodule objects and block on credential prompts in CI —
   // causing an indefinite hang. Deleting first closes that window.
   //
-  // If the restore below fails for a given path, that path stays deleted —
-  // the safe fallback (no attacker-controlled config). A bare `git checkout`
-  // alone wouldn't remove files the PR added, so nuke first.
+  // A bare `git checkout` alone wouldn't remove files the PR added, so nuke first.
+  // If the restore below fails, the run stops and they stay deleted.
   for (const p of SENSITIVE_PATHS) {
     rmSync(p, { recursive: true, force: true });
   }
 
   fetchBranch(baseBranch);
 
-  for (const p of SENSITIVE_PATHS) {
-    try {
-      execFileSync(
-        "git",
-        ["checkout", `refs/remotes/origin/${baseBranch}`, "--", p],
-        { stdio: "pipe" },
-      );
-    } catch {
-      // Path doesn't exist on base — it stays deleted.
-    }
-  }
-
-  // `git checkout <ref> -- <path>` stages the restored files. Unstage so the
-  // revert doesn't silently leak into commits the CLI makes later.
+  const ref = `refs/remotes/origin/${baseBranch}`;
+  const { removed, putBack } = useAttributesFrom(ref);
   try {
-    execFileSync("git", ["reset", "--", ...SENSITIVE_PATHS], {
-      stdio: "pipe",
-    });
-  } catch {
-    // Nothing was staged, or paths don't exist on HEAD — either is fine.
+    let changed: Map<string, string>;
+    try {
+      for (const p of SENSITIVE_PATHS) {
+        checkOutPath(ref, baseBranch, p);
+      }
+      changed = filesChangedByFilters(ref);
+    } finally {
+      try {
+        putBack();
+      } finally {
+        unstageSensitivePaths(removed.length > 0);
+      }
+    }
+    checkFilters(baseBranch, changed);
+  } catch (error) {
+    // The run stops, but a later step could still commit what a filter decrypted.
+    for (const p of SENSITIVE_PATHS) {
+      try {
+        rmSync(p, { recursive: true, force: true });
+      } catch {
+        core.warning(`Could not remove ${p} after the restore failed`);
+      }
+    }
+    throw error;
   }
 
   // Every sensitive path is reported, not just the ones that changed: the

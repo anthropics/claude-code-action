@@ -13,6 +13,7 @@ import {
 import { dirname } from "path";
 import {
   ensureClaudePrExcludedFromGit,
+  reviewCopyPath,
   SENSITIVE_PATHS,
 } from "./restore-config";
 
@@ -286,7 +287,7 @@ export function snapshotForReview(path: string, entry: Entry): void {
   if (!isFile(entry) || rootName(path) === "node_modules") return;
   try {
     const content = git(["cat-file", "blob", entry.oid]);
-    const copy = fsPath(`.claude-pr/${path}`);
+    const copy = reviewCopyPath(fsPath(`.claude-pr/${path}`), content);
     mkdirSync(fsPath(`.claude-pr/${dirname(path)}`), { recursive: true });
     writeFileSync(copy, content);
     ensureClaudePrExcludedFromGit();

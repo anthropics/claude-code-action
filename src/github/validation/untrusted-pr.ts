@@ -80,15 +80,17 @@ export const UNTRUSTED_PR_DISALLOWED_TOOLS = [
 const SKIPS_PERMISSION_CHECKS =
   /--(allow-)?dangerously-skip-permissions|--permission-mode[=\s]+["']?bypassPermissions/;
 
-function getPrAuthor(context: ParsedGitHubContext): string | undefined {
+export function getPrAuthor(
+  context: ParsedGitHubContext,
+): { login: string; type?: string } | undefined {
   const { payload } = context;
   if ("pull_request" in payload) {
-    return payload.pull_request.user?.login;
+    return payload.pull_request.user ?? undefined;
   }
   // On issue_comment events a pull request arrives as an issue, whose user is
   // the pull request's author.
   if ("issue" in payload) {
-    return payload.issue.user?.login;
+    return payload.issue.user ?? undefined;
   }
   return undefined;
 }
@@ -130,7 +132,7 @@ async function isPrAuthorTrusted(
   octokit: Octokit,
   context: ParsedGitHubContext,
 ): Promise<boolean> {
-  const author = getPrAuthor(context);
+  const author = getPrAuthor(context)?.login;
   if (!author || author.endsWith("[bot]")) {
     return false;
   }

@@ -10,6 +10,7 @@ import {
   isBodySafeToUse,
 } from "../src/github/data/fetcher";
 import type { ParsedGitHubContext } from "../src/github/context";
+import { ISSUE_QUERY, PR_QUERY } from "../src/github/api/queries/github";
 import {
   createMockContext,
   mockIssueCommentContext,
@@ -2009,4 +2010,88 @@ describe("filterCommentsByActor", () => {
     expect(onlyGhost).toHaveLength(1);
     expect(onlyGhost[0].body).toBe("from a deleted account");
   });
+});
+
+describe("GitHub's rendering of the body", () => {
+  const mockOctokits = (
+    body: string,
+    bodyHTML: string,
+    render: ReturnType<typeof jest.fn>,
+  ) => ({
+    graphql: jest.fn().mockResolvedValue({
+      repository: {
+        pullRequest: {
+          number: 123,
+          title: "Test PR",
+          body,
+          bodyHTML,
+          author: { login: "author" },
+          createdAt: "2024-01-15T10:00:00Z",
+          additions: 1,
+          deletions: 0,
+          state: "OPEN",
+          commits: { totalCount: 1, nodes: [] },
+          files: { nodes: [] },
+          comments: { nodes: [] },
+          reviews: { nodes: [] },
+        },
+      },
+      user: { login: "trigger-user" },
+    }),
+    rest: { markdown: { render } },
+  });
+  const fetch = (
+    octokits: ReturnType<typeof mockOctokits>,
+    extra: { originalBody?: string },
+  ) =>
+    fetchGitHubData({
+      octokits: octokits as any,
+      repository: "test-owner/test-repo",
+      prNumber: "123",
+      isPR: true,
+      ...extra,
+    });
+
+  it("keeps GitHub's rendering when the body is unchanged", async () => {
+    const render = jest.fn();
+    const result = await fetch(mockOctokits("Body", "<p>Body</p>", render), {
+      originalBody: "Body",
+    });
+
+    expect(result.contextData.bodyHTML).toBe("<p>Body</p>");
+    expect(render).not.toHaveBeenCalled();
+  });
+
+  it("renders the body from the event when it was edited since", async () => {
+    const render = jest.fn().mockResolvedValue({ data: "<p>Original</p>" });
+    const result = await fetch(
+      mockOctokits("Edited", "<p>Edited</p>", render),
+      { originalBody: "Original" },
+    );
+
+    expect(render).toHaveBeenCalledWith({
+      text: "Original",
+      mode: "gfm",
+      context: "test-owner/test-repo",
+    });
+    expect(result.contextData.body).toBe("Original");
+    expect(result.contextData.bodyHTML).toBe("<p>Original</p>");
+  });
+
+  it("has no rendering when GitHub can't render the text", async () => {
+    const render = jest.fn().mockRejectedValue(new Error("rate limited"));
+    const result = await fetch(
+      mockOctokits("Edited", "<p>Edited</p>", render),
+      { originalBody: "Original" },
+    );
+
+    expect(result.contextData.bodyHTML).toBeUndefined();
+  });
+});
+
+test("the queries ask for GitHub's rendering of every body", () => {
+  // The pull request, its comments, reviews and review comments.
+  expect(PR_QUERY.match(/\bbodyHTML\b/g)).toHaveLength(4);
+  // The issue and its comments.
+  expect(ISSUE_QUERY.match(/\bbodyHTML\b/g)).toHaveLength(2);
 });

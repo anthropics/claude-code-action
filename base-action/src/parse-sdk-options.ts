@@ -1,4 +1,5 @@
 import { parse as parseShellArgs } from "shell-quote";
+import { withoutProgramLookup } from "./program-lookup";
 import type { ClaudeOptions } from "./run-claude";
 import type { Options as SdkOptions } from "@anthropic-ai/claude-agent-sdk";
 
@@ -295,7 +296,7 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
   }
 
   // Build custom environment
-  const env: Record<string, string | undefined> = { ...process.env };
+  const env = withoutProgramLookup({ ...process.env });
   if (process.env.INPUT_ACTION_INPUTS_PRESENT) {
     env.GITHUB_ACTION_INPUTS = process.env.INPUT_ACTION_INPUTS_PRESENT;
   }
