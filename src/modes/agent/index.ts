@@ -35,6 +35,19 @@ function getEntityBranch(context: GitHubContext): string | undefined {
 }
 
 /**
+ * Adds repository context to the workflow's prompt. Text after a slash command would
+ * become its arguments, so a command stays as it is.
+ */
+export function createAgentPrompt({
+  inputs: { prompt },
+  repository: { full_name: repository },
+}: GitHubContext): string {
+  if (!prompt) return `Repository: ${repository}`;
+  if (prompt.trimStart().startsWith("/")) return prompt;
+  return `${prompt}\n\nThis workflow runs in the GitHub repository ${repository}. If your task belongs in another repository, take its name from your instructions. Never guess a repository's name. When you open an issue, name its repository explicitly, because gh's default and the project's docs can point to a public upstream.`;
+}
+
+/**
  * Prepares the agent mode execution context.
  *
  * Agent mode runs whenever an explicit prompt is provided in the workflow configuration.
@@ -106,12 +119,7 @@ export async function prepareAgentMode({
   await rm(promptDir, { recursive: true, force: true });
   await mkdir(promptDir, { recursive: true });
 
-  // Write the prompt file - use the user's prompt directly
-  const promptContent =
-    context.inputs.prompt ||
-    `Repository: ${context.repository.owner}/${context.repository.repo}`;
-
-  await writeFile(`${promptDir}/claude-prompt.txt`, promptContent);
+  await writeFile(`${promptDir}/claude-prompt.txt`, createAgentPrompt(context));
 
   // Parse allowed tools from user's claude_args
   const userClaudeArgs = process.env.CLAUDE_ARGS || "";
