@@ -27,6 +27,10 @@ jobs:
         uses: anthropics/claude-code-action@main
         env:
           CLAUDE_CODE_SCRIPT_CAPS: '{"edit-issue-labels.sh":2}'
+          # Each Bash command starts in the checkout's root folder, and nothing keeps running
+          # in the background.
+          CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1"
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
         with:
           prompt: "/label-issue REPO: ${{ github.repository }} ISSUE_NUMBER: ${{ github.event.issue.number }}"
           # Authenticate to the Claude API via Workload Identity Federation
@@ -38,6 +42,11 @@ jobs:
           # --permission-mode auto: a tool call that needs permission and is outside the allowed-tools list in
           # .claude/commands/label-issue.md runs only if Claude Code's safety review passes it. Tools in
           # --disallowedTools never run. --model is set because Claude Code's default model changes between releases.
-          claude_args: '--model claude-opus-5 --permission-mode auto --disallowedTools "WebFetch,WebSearch,Write,Edit,MultiEdit,NotebookEdit"'
+          claude_args: '--model claude-opus-5 --permission-mode auto --disallowedTools "WebFetch,WebSearch,Write,Edit,MultiEdit,NotebookEdit,EnterWorktree,Agent"'
           allowed_non_write_users: "*" # Required for issue triage workflow, if users without repo write access create issues
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          # This hook lets Bash run only the two helper scripts, with plain arguments.
+          settings: |
+            {"hooks": {"PreToolUse": [{"matcher": "Bash|Monitor", "hooks": [{"type": "command", "onFailure": "block", "command":
+              "jq -e '.tool_input.command | (startswith(\"./scripts/gh.sh \") or startswith(\"./scripts/edit-issue-labels.sh \")) and (test(\"[^[:alnum:] \\\"\\u0027.,:/=@#+_?-]\") | not)' >/dev/null || { echo 'Run only ./scripts/gh.sh or ./scripts/edit-issue-labels.sh here, one per call, with no pipes, redirects or other shell syntax, even in quotes.' >&2; exit 2; }"
+            }]}]}}
