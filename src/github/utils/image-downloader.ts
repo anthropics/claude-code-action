@@ -313,6 +313,8 @@ async function fetchImage(url: string, timeoutMs: number): Promise<Buffer> {
       timeoutPromise,
     ]);
     if (!response.ok) {
+      // Fetch resolves at the headers. Stop the unread error body before clearing the timeout.
+      controller.abort();
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);
     }
 
