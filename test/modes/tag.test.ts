@@ -1,7 +1,10 @@
 import { parseDeniedBashPatterns } from "../../src/modes/agent/parse-tools";
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { prepareTagMode } from "../../src/modes/tag";
-import { mockIssueCommentContext } from "../mockContext";
+import {
+  mockIssueCommentContext,
+  mockPullRequestOpenedContext,
+} from "../mockContext";
 import * as actor from "../../src/github/validation/actor";
 import * as createInitial from "../../src/github/operations/comments/create-initial";
 import * as fetcher from "../../src/github/data/fetcher";
@@ -61,6 +64,85 @@ describe("Tag Mode", () => {
         spy.mockRestore();
       }
     });
+    test("skips the initial tracking comment when requested", async () => {
+      const context = {
+        ...mockPullRequestOpenedContext,
+        inputs: {
+          ...mockPullRequestOpenedContext.inputs,
+          trackProgress: true,
+          skipInitialComment: true,
+        },
+      };
+
+      const result = await prepareTagMode({
+        context,
+        octokit: {} as any,
+        githubToken: "test-token",
+        isUntrustedPr: false,
+      });
+
+      expect(createInitial.createInitialComment).not.toHaveBeenCalled();
+      expect(result.commentId).toBeUndefined();
+    });
+
+    test("schedules deferred reporting only after actor validation", async () => {
+      const context = {
+        ...mockPullRequestOpenedContext,
+        inputs: {
+          ...mockPullRequestOpenedContext.inputs,
+          trackProgress: true,
+          skipInitialComment: true,
+        },
+      };
+      let scheduled = false;
+      const prepare = () =>
+        prepareTagMode({
+          context,
+          octokit: {} as any,
+          githubToken: "test-token",
+          isUntrustedPr: false,
+          onCommentDeferred: () => {
+            scheduled = true;
+          },
+        });
+      spyOn(actor, "checkHumanActor").mockRejectedValueOnce(
+        new Error("denied"),
+      );
+      await expect(prepare()).rejects.toThrow("denied");
+      expect(scheduled).toBe(false);
+      const result = await prepare();
+      expect(scheduled).toBe(true);
+      expect(result.claudeArgs).not.toContain(
+        "mcp__github_comment__update_claude_comment",
+      );
+    });
+
+    test.each([
+      [true, false],
+      [false, true],
+    ])(
+      "keeps the initial comment for trackProgress=%s and skipInitialComment=%s",
+      async (trackProgress, skipInitialComment) => {
+        const result = await prepareTagMode({
+          context: {
+            ...mockPullRequestOpenedContext,
+            inputs: {
+              ...mockPullRequestOpenedContext.inputs,
+              trackProgress,
+              skipInitialComment,
+            },
+          },
+          octokit: {} as any,
+          githubToken: "test-token",
+          isUntrustedPr: false,
+        });
+        expect(createInitial.createInitialComment).toHaveBeenCalledTimes(1);
+        expect(result.commentId).toBe(42);
+        expect(result.claudeArgs).toContain(
+          "mcp__github_comment__update_claude_comment",
+        );
+      },
+    );
 
     test("uses full git auth on the non-signing path", async () => {
       const context = { ...mockIssueCommentContext };

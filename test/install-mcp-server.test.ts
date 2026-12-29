@@ -40,6 +40,7 @@ describe("prepareMcpConfig", () => {
       allowedBots: "",
       allowedNonWriteUsers: "",
       trackProgress: false,
+      skipInitialComment: false,
       includeFixLinks: true,
       includeCommentsByActor: "",
       excludeCommentsByActor: "",
@@ -85,6 +86,27 @@ describe("prepareMcpConfig", () => {
     setFailedSpy.mockRestore();
     processExitSpy.mockRestore();
     fetchSpy.mockRestore();
+  });
+
+  test("omits the comment server when tracking is deferred", async () => {
+    const result = await prepareMcpConfig({
+      githubToken: "test-token",
+      owner: "test-owner",
+      repo: "test-repo",
+      branch: "test-branch",
+      baseBranch: "main",
+      allowedTools: [],
+      context: {
+        ...mockPRContext,
+        inputs: {
+          ...mockPRContext.inputs,
+          trackProgress: true,
+          skipInitialComment: true,
+        },
+      },
+      mode: "tag",
+    });
+    expect(JSON.parse(result).mcpServers.github_comment).toBeUndefined();
   });
 
   test("should return comment server when commit signing is disabled", async () => {

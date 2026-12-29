@@ -10,7 +10,7 @@ import {
   prepareContext,
 } from "../src/create-prompt";
 import type { PreparedContext } from "../src/create-prompt";
-import { createMockContext } from "./mockContext";
+import { createMockContext, mockPullRequestOpenedContext } from "./mockContext";
 
 beforeAll(() => {
   process.env.GITHUB_ACTION_PATH = "/test/action/path";
@@ -132,6 +132,41 @@ describe("generatePrompt", () => {
     },
     imageUrlMap: new Map<string, string>(),
   };
+
+  test.each(["false", "true"])(
+    "uses the final response for deferred tracking (simple=%s)",
+    (simple) => {
+      const previous = process.env.USE_SIMPLE_PROMPT;
+      process.env.USE_SIMPLE_PROMPT = simple;
+      try {
+        const context = prepareContext(
+          {
+            ...mockPullRequestOpenedContext,
+            inputs: {
+              ...mockPullRequestOpenedContext.inputs,
+              trackProgress: true,
+              skipInitialComment: true,
+              prompt: "Review the authentication changes.",
+            },
+          },
+          undefined,
+          "main",
+        );
+        const prompt = generatePrompt(context, mockGitHubData, false, "tag");
+        expect(prompt).not.toContain(
+          "mcp__github_comment__update_claude_comment",
+        );
+        expect(prompt).not.toContain("claude_comment_id");
+        expect(prompt).not.toContain("update your initial comment");
+        expect(prompt).toContain("final response");
+        expect(prompt).toContain("Review the authentication changes.");
+        expect(prompt).toContain("origin/main");
+      } finally {
+        if (previous === undefined) delete process.env.USE_SIMPLE_PROMPT;
+        else process.env.USE_SIMPLE_PROMPT = previous;
+      }
+    },
+  );
 
   test.each([
     ["default", "false"],

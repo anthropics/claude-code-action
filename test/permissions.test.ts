@@ -79,6 +79,7 @@ describe("checkWritePermissions", () => {
       allowedBots: "",
       allowedNonWriteUsers: "",
       trackProgress: false,
+      skipInitialComment: false,
       includeFixLinks: true,
       includeCommentsByActor: "",
       excludeCommentsByActor: "",
