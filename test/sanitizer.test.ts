@@ -196,6 +196,29 @@ describe("normalizeHtmlEntities", () => {
   it("should preserve normal text", () => {
     expect(normalizeHtmlEntities("Normal text")).toBe("Normal text");
   });
+
+  it("should keep characters that would become markup as entities", () => {
+    for (const text of [
+      "&#60;!-- text --&#62;",
+      "&#x3C;!-- text --&#X3e;",
+      "&#0060;!-- text -->",
+      "<&#33;-- text -->",
+      "<!&#45;- text -->",
+      "&#38;#60;",
+      "&#33;&#91;text&#93;&#40;url&#41;",
+    ]) {
+      expect(normalizeHtmlEntities(text)).toBe(text);
+    }
+  });
+
+  it("should decode other visible characters and drop invisible ones", () => {
+    expect(normalizeHtmlEntities("caf&#233; don&#8217;t &#128512;")).toBe(
+      "caf\u00E9 don\u2019t \u{1F600}",
+    );
+    expect(
+      normalizeHtmlEntities("a&#8203;b&#xE0041;c&#55357;d&#99999999;e"),
+    ).toBe("abcde");
+  });
 });
 
 describe("sanitizeContent", () => {
@@ -280,6 +303,33 @@ describe("sanitizeContent", () => {
     expect(sanitized).toContain("Hidden message");
     expect(sanitized).not.toContain('title="');
     expect(sanitized).toContain("<div>Test</div>");
+  });
+});
+
+describe("sanitizeContent with entities", () => {
+  it("doesn't turn entities into a comment or tag", () => {
+    // GitHub displays all of this, so it stays as typed.
+    for (const text of [
+      "Show &#60;!-- text --&#62; here",
+      "Show <&#33;-- text --> here",
+      "&#60;section&#62;text&#60;/section&#62;",
+    ]) {
+      expect(sanitizeContent(text)).toBe(text);
+    }
+  });
+
+  it("removes an attribute whose name is spelled with entities", () => {
+    expect(sanitizeContent('<b ti&#116;le="hidden">x</b>')).toBe("<b>x</b>");
+  });
+
+  it("removes all of a hidden value that has entities in it", () => {
+    expect(sanitizeContent("<b title=first&#32;second&#32;third>x</b>")).toBe(
+      "<b>x</b>",
+    );
+    expect(sanitizeContent('<b title="first&#34; second">x</b>')).toBe(
+      "<b>x</b>",
+    );
+    expect(sanitizeContent("a <!-- first --&#62; second --> b")).toBe("a  b");
   });
 });
 
@@ -522,6 +572,46 @@ describe("redactSecrets", () => {
 });
 
 describe("sanitizeContent with token redaction", () => {
+  it("finds a token that is written with entities", () => {
+    const body = "a".repeat(36);
+    for (const entity of ["&#95;", "&#x5f;", "&#X05F;"]) {
+      expect(sanitizeContent(`ghp${entity}${body}`)).toBe(
+        "[REDACTED_GITHUB_TOKEN]",
+      );
+    }
+    expect(redactSecrets(sanitizeContent(`sk&#45;ant&#x2D;${body}`))).toBe(
+      "[REDACTED_ANTHROPIC_KEY]",
+    );
+    const dashes = "&#45;".repeat(5);
+    const key = `${dashes}BEGIN PRIVATE KEY-----\n${"aB3&#47;".repeat(40)}\n-----END PRIVATE KEY${dashes}`;
+    expect(redactSecrets(`a &#45; ${key} &#45; b`)).toBe(
+      "a &#45; [REDACTED_PRIVATE_KEY] &#45; b",
+    );
+    expect(redactSecrets(`&#45;gho&lowbar;${body}&#45;ghp_${body}&#45;`)).toBe(
+      "&#45;[REDACTED_GITHUB_TOKEN]&#45;[REDACTED_GITHUB_TOKEN]&#45;",
+    );
+    for (const typed of [
+      `ghp&#0000000095;${body}`,
+      `ghp&#x0000005f;${body}`,
+      `ghp_${body}`,
+    ]) {
+      expect(redactSecrets(`${typed}&#95;`)).toBe(
+        typed.startsWith("ghp_")
+          ? "[REDACTED_GITHUB_TOKEN]&#95;"
+          : `${typed}&#95;`,
+      );
+      expect(redactSecrets(`${typed} &#95;`)).toBe(
+        "[REDACTED_GITHUB_TOKEN] &#95;",
+      );
+    }
+    expect(redactSecrets(`eyJ${body}&period;eyJ${body}&#46;${body}`)).toBe(
+      "[REDACTED_JWT]",
+    );
+    // What isn't a token stays as it was written.
+    const other = "a&#45;b&#95;&#8203;c &amp;&#45;----BEGIN PRIVATE KEY-----";
+    expect(redactSecrets(other)).toBe(other);
+  });
+
   it("should only redact GitHub tokens from inbound content", () => {
     const content =
       "docs example key AKIAIOSFODNN7EXAMPLE and token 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";

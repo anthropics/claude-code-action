@@ -84,7 +84,7 @@ function promptUrl(attribute: string): string {
   );
 }
 
-function decodeEntities(text: string): string {
+export function decodeEntities(text: string): string {
   return text.replace(
     /&(#x[0-9a-f]+|#\d+|[a-z]+);/gi,
     (entity, name: string) => {
@@ -139,6 +139,46 @@ function codeSpan(code: string): string {
   return `${delimiter}${pad}${text}${pad}${delimiter}`;
 }
 
+// GitHub puts a code block's language on the <div> around its <pre>.
+const highlightOf = (className: string): string | undefined =>
+  /highlight-(?:source|text)-([\w+#-]+)/.exec(className)?.[1];
+
+/**
+ * Whether the page draws an element from source that it doesn't display: diagrams, maps,
+ * 3D models and math. GitHub marks the element around a diagram, map or model with
+ * data-type.
+ */
+export function isDrawn(el: HTMLRewriterTypes.Element): boolean {
+  return (
+    el.hasAttribute("data-type") ||
+    el.tagName === "math-renderer" ||
+    DRAWN_LANGUAGES.test(
+      highlightOf(el.getAttribute("class") ?? "") ??
+        (el.tagName === "pre" ? el.getAttribute("lang") : null) ??
+        "",
+    )
+  );
+}
+
+/** Whether an image is too small to be seen. */
+export function isTiny(el: HTMLRewriterTypes.Element): boolean {
+  return ["width", "height"].some(
+    (side) => parseFloat(el.getAttribute(side) ?? "") < 2,
+  );
+}
+
+/** Whether the page leaves an element out, apart from what it draws instead of text. */
+export function isNotDisplayed(el: HTMLRewriterTypes.Element): boolean {
+  return (
+    SKIPPED_TAGS.has(el.tagName) ||
+    el.hasAttribute("hidden") ||
+    // GitHub folds the quoted part of a comment sent by email.
+    /\b(?:anchor|sr-only|email-hidden-reply)\b/.test(
+      el.getAttribute("class") ?? "",
+    )
+  );
+}
+
 export function githubHtmlToText(
   html: string,
   imageUrlMap?: Map<string, string>,
@@ -188,7 +228,9 @@ export function githubHtmlToText(
     const src = decodeEntities(rawSrc);
     const signed = signedUrlGuid(src);
     for (const [url, localPath] of imageUrlMap ?? []) {
-      if (url === src || (signed && uploadGuid(url) === signed)) {
+      const guid = uploadGuid(url);
+      // The URL in the Markdown can have a title after it.
+      if (url === src || (guid && guid === (signed ?? uploadGuid(src)))) {
         return localPath;
       }
     }
@@ -207,26 +249,9 @@ export function githubHtmlToText(
       }
       return;
     }
-    // GitHub puts a code block's language on the <div> around its <pre>.
-    const highlight = /highlight-(?:source|text)-([\w+#-]+)/.exec(
-      className,
-    )?.[1];
-    // Diagrams, maps, 3D models and math are drawn from source the page doesn't
-    // display, so a placeholder stands in for them. GitHub marks the element
-    // around a diagram, map or model with data-type.
-    const drawn =
-      el.hasAttribute("data-type") ||
-      tag === "math-renderer" ||
-      DRAWN_LANGUAGES.test(
-        highlight ?? (tag === "pre" ? el.getAttribute("lang") : null) ?? "",
-      );
-    const skip =
-      drawn ||
-      SKIPPED_TAGS.has(tag) ||
-      el.hasAttribute("hidden") ||
-      // GitHub folds the quoted part of a comment sent by email.
-      /\b(?:anchor|sr-only|email-hidden-reply)\b/.test(className);
-    if (skip) {
+    const highlight = highlightOf(className);
+    const drawn = isDrawn(el);
+    if (drawn || isNotDisplayed(el)) {
       if (drawn) write(tag === "math-renderer" ? "[math]" : "\n[diagram]\n");
       if (el.canHaveContent) {
         skipping++;
@@ -340,12 +365,10 @@ export function githubHtmlToText(
         return;
       }
       case "img": {
-        // An image this small can't be seen.
-        const tiny = ["width", "height"].some(
-          (side) => parseFloat(el.getAttribute(side) ?? "") < 2,
-        );
-        if (tiny) return;
-        const src = el.getAttribute("src") ?? "";
+        if (isTiny(el)) return;
+        const src = el.getAttribute("src")?.trim();
+        // Nor can one without a source.
+        if (!src) return;
         shown++;
         write(`![](${localImage(src) ?? promptUrl(src)})`);
         return;

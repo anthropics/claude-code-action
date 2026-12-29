@@ -1,3 +1,4 @@
+import { randomBytes } from "crypto";
 import type {
   GitHubPullRequest,
   GitHubIssue,
@@ -12,6 +13,13 @@ import {
   stripInvisibleCharacters,
 } from "../utils/sanitizer";
 import { githubHtmlToText } from "../utils/html-to-text";
+import {
+  cleanQuotes,
+  findPhrases,
+  JOINER,
+  quoteStart,
+  type TypedText,
+} from "../utils/typed-request";
 
 // Text for the prompt from what GitHub displays. Without GitHub's rendering,
 // the text is left out, because raw Markdown isn't what people see.
@@ -73,15 +81,63 @@ export function formatBody(
   return displayedText(body, bodyHTML, imageUrlMap);
 }
 
-// A body as its author typed it.
-export function formatTypedBody(
-  body: string,
+/**
+ * The text that can hold the request, which the person who triggered the run typed. Where
+ * the page doesn't show all of it, known hidden forms are taken out of what comes before
+ * the person's trigger phrase, and of the quotes after it. The rest stays as typed, because
+ * what is missing on the page can be the person's own words.
+ *
+ * Other people's text can hide more than itself, so from the first trigger phrase on, or
+ * from the start of the quote that has it, each quote and each part between them is cleaned
+ * by itself.
+ */
+export function formatTypedText(
+  text: string,
+  typedText: TypedText | undefined,
+  triggerPhrase: string,
   imageUrlMap: Map<string, string>,
 ): string {
   for (const [originalUrl, localPath] of imageUrlMap) {
-    body = body.replaceAll(originalUrl, localPath);
+    text = text.replaceAll(originalUrl, localPath);
   }
-  return sanitizeContent(body);
+  text = redactGitHubTokens(text.replace(/\r\n?/g, "\n"));
+  if (typedText?.isShown) return text;
+  const phrases = [...findPhrases(text, triggerPhrase)];
+  const first = phrases.find(({ isByItself }) => isByItself);
+  if (!typedText || !first) return sanitizeContent(text);
+  const start = quoteStart(text, first.start);
+  // The person's own, if the first one is in a quote
+  const own = phrases.find((phrase) => phrase.isByItself && !phrase.isQuoted);
+  const ownStart = own?.start ?? start;
+  const after =
+    cleanQuotes(text.slice(start, ownStart), true) +
+    cleanQuotes(stripInvisibleCharacters(text.slice(ownStart)));
+  // Cleaned in one piece, because a hidden part can go on past the phrase.
+  const mark = `x${randomBytes(8).toString("hex")}x`;
+  const cleaned = sanitizeContent(
+    `${text.slice(0, start)}${mark}${text.slice(start)}`,
+  );
+  const end = cleaned.indexOf(mark);
+  // Cleaning can complete a token.
+  return redactGitHubTokens(
+    end < 0 ? `${cleaned}\n\n${after}` : cleaned.slice(0, end) + after,
+  );
+}
+
+// A file's name for the prompt. Git allows nearly any character in a name, so
+// this escapes the ones that a person wouldn't see, and the ones that could end
+// the name's line or section in the prompt.
+function formatPath(path: string): string {
+  let index = 0;
+  return Array.from(path, (char) => {
+    JOINER.lastIndex = index;
+    const isJoiner = JOINER.test(path);
+    index += char.length;
+    const isEscaped =
+      /[\p{Cc}\p{Zl}\p{Zp}<>]/u.test(char) ||
+      (!isJoiner && !stripInvisibleCharacters(char));
+    return isEscaped ? `\\u{${char.codePointAt(0)!.toString(16)}}` : char;
+  }).join("");
 }
 
 export function formatComments(
@@ -126,7 +182,7 @@ export function formatReviewComments(
             imageUrlMap,
           );
 
-          let formatted = `  [Comment on ${comment.path}:${comment.line || "?"}]: ${body}`;
+          let formatted = `  [Comment on ${formatPath(comment.path)}:${comment.line || "?"}]: ${body}`;
 
           // The diff hunk is the code the comment was left on. Without it the
           // comment arrives without the context it was written against.
@@ -153,7 +209,7 @@ export function formatChangedFiles(changedFiles: GitHubFile[]): string {
   return changedFiles
     .map(
       (file) =>
-        `- ${file.path} (${file.changeType}) +${file.additions}/-${file.deletions}`,
+        `- ${formatPath(file.path)} (${file.changeType}) +${file.additions}/-${file.deletions}`,
     )
     .join("\n");
 }
@@ -164,7 +220,7 @@ export function formatChangedFilesWithSHA(
   return changedFiles
     .map(
       (file) =>
-        `- ${file.path} (${file.changeType}) +${file.additions}/-${file.deletions} SHA: ${file.sha}`,
+        `- ${formatPath(file.path)} (${file.changeType}) +${file.additions}/-${file.deletions} SHA: ${file.sha}`,
     )
     .join("\n");
 }

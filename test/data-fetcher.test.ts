@@ -2042,7 +2042,11 @@ describe("GitHub's rendering of the body", () => {
   });
   const fetch = (
     octokits: ReturnType<typeof mockOctokits>,
-    extra: { originalBody?: string },
+    extra: {
+      originalBody?: string;
+      requestText?: string;
+      triggerPhrase?: string;
+    },
   ) =>
     fetchGitHubData({
       octokits: octokits as any,
@@ -2086,6 +2090,19 @@ describe("GitHub's rendering of the body", () => {
     );
 
     expect(result.contextData.bodyHTML).toBeUndefined();
+  });
+
+  it("renders the text that can hold the request", async () => {
+    const render = jest.fn(async ({ text }: { text: string }) => ({
+      data: `<p>${text}</p>`,
+    }));
+    const result = await fetch(mockOctokits("Body", "<p>Body</p>", render), {
+      requestText: "@claude /fix `it`",
+      triggerPhrase: "@claude",
+    });
+
+    expect(result.typedText?.request).toBe("/fix `it`");
+    expect(result.typedText?.isRendered).toBe(true);
   });
 });
 
