@@ -64,12 +64,13 @@ export async function createInitialComment(
         });
       }
     } else if (isPullRequestReviewCommentEvent(context)) {
-      // Only use createReplyForReviewComment if it's a PR review comment AND we have a comment_id
+      // GitHub only accepts the top-level comment ID, even when a reply triggered the run.
       response = await octokit.rest.pulls.createReplyForReviewComment({
         owner,
         repo,
         pull_number: context.entityNumber,
-        comment_id: context.payload.comment.id,
+        comment_id:
+          context.payload.comment.in_reply_to_id ?? context.payload.comment.id,
         body: initialBody,
       });
     } else {
