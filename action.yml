@@ -472,7 +472,7 @@ runs:
       if: always()
       continue-on-error: true
       shell: bash
-      run: rm -f "${RUNNER_TEMP:?}/git-credentials-session.config"
+      run: rm -f "${RUNNER_TEMP:?}"/git-credentials-session-*.config
 
     - name: Revoke app token
       if: always() && inputs.github_token == '' && steps.run.outputs.github_token != '' && steps.run.outputs.skipped_due_to_workflow_validation_mismatch != 'true'
