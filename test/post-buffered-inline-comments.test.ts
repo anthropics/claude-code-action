@@ -77,6 +77,14 @@ describe("postBufferedInlineComments", () => {
     expect(posted()).toEqual(["a.ts"]);
   });
 
+  test("posts each comment once", async () => {
+    await run();
+    const before = posted();
+    expect(before.length).toBeGreaterThan(0);
+    await run();
+    expect(posted()).toEqual(before);
+  });
+
   test("posts nothing on an issue", async () => {
     await run(false);
     expect(requests).toEqual([]);

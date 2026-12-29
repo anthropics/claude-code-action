@@ -4,6 +4,7 @@ import type { GitHubContext } from "../github/context";
 import { isEntityContext } from "../github/context";
 import { Octokit } from "@octokit/rest";
 import type { AutoDetectedMode } from "../modes/detector";
+import { INLINE_COMMENT_BUFFER_PATH } from "./inline-comment-buffer";
 
 type PrepareConfigParams = {
   githubToken: string;
@@ -172,6 +173,7 @@ export async function prepareMcpConfig(
           CLASSIFY_INLINE_COMMENTS: context.inputs.classifyInlineComments
             ? "true"
             : "false",
+          INLINE_COMMENT_BUFFER_PATH,
         },
       };
     }

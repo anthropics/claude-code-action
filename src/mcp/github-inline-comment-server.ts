@@ -15,8 +15,10 @@ const PR_NUMBER = process.env.PR_NUMBER;
 // Calls without confirmed=true are buffered here instead of posted. This
 // prevents subagents from posting test/probe comments when they inherit this
 // tool and probe it after hitting unrelated errors. The action's post-step
-// reports the buffer count for diagnostics.
-const BUFFER_PATH = "/tmp/inline-comments-buffer.jsonl";
+// reports the buffer count for diagnostics. The variable is missing only if something
+// other than the action starts this server.
+const BUFFER_PATH =
+  process.env.INLINE_COMMENT_BUFFER_PATH || "/tmp/inline-comments-buffer.jsonl";
 const CLASSIFY_ENABLED = process.env.CLASSIFY_INLINE_COMMENTS !== "false";
 
 if (!REPO_OWNER || !REPO_NAME || !PR_NUMBER) {
