@@ -71,6 +71,7 @@ import {
 } from "../github/operations/config-paths";
 import { validateBranchName } from "../github/operations/branch";
 import type { BranchInfo } from "../github/operations/branch";
+import { restoreOriginUrl } from "../github/operations/git-config";
 import { collectActionInputsPresence } from "./collect-inputs";
 import { postBufferedInlineComments } from "./post-buffered-inline-comments";
 import { updateCommentLink } from "./update-comment-link";
@@ -238,6 +239,7 @@ async function run() {
   onCancel(
     [
       () => restoreSessionFiles?.(),
+      () => restoreOriginUrl(),
       () => restoreSessionFiles && keepRevocationOn(),
       // The step that revokes the app token reads it from here.
       () => githubToken && core.setOutput("github_token", githubToken),
@@ -618,6 +620,11 @@ async function run() {
         console.error("Error updating comment with job link:", error);
       }
     }
+
+    // Restore the pre-action origin URL after updateCommentLink finishes
+    // (branch-cleanup may push via origin), so persistent workspaces retain
+    // the exact URL actions/checkout expects and no token remains in .git/config.
+    restoreOriginUrl();
 
     // Write step summary (unless display_report is set to false)
     if (
