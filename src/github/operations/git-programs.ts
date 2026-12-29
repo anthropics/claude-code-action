@@ -67,7 +67,7 @@ const expandHome = (path: string): string =>
  * The files that git's config includes, whether or not they exist, hold a setting or
  * have a condition that applies now, and what they set.
  */
-function includedConfig(entries: ConfigEntry[]): {
+export function includedConfig(entries: ConfigEntry[]): {
   files: string[];
   entries: ConfigEntry[];
 } {
