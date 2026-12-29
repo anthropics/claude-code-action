@@ -232,7 +232,8 @@ export async function setupBranch(
 
       // Validate branch names before use to prevent command injection
       validateBranchName(branchName);
-      if (!/^[0-9a-f]{40}$/.test(headSha)) {
+      // Accept both SHA-1 (40 hex) and SHA-256 (64 hex) object IDs
+      if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(headSha)) {
         throw new Error(
           `Unexpected head SHA for PR #${entityNumber}: ${headSha}`,
         );
