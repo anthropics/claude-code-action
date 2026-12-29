@@ -97,6 +97,25 @@ describe("action metadata", () => {
     );
   });
 
+  test("should clear every dynamic loader variable for the steps after the run step", () => {
+    const step = readMetadata("action.yml")
+      .split(/^    - name: /m)
+      .find((step) => step.startsWith("Re-prepend system bin dirs to PATH"))!;
+
+    for (const name of [
+      "LD_PRELOAD",
+      "LD_AUDIT",
+      "LD_LIBRARY_PATH",
+      "DYLD_INSERT_LIBRARIES",
+      "DYLD_PRELOAD",
+      "DYLD_LIBRARY_PATH",
+      "DYLD_FRAMEWORK_PATH",
+    ]) {
+      expect(step).toContain(`        ${name}: ""\n`);
+      expect(step).toContain(`          echo "${name}="\n`);
+    }
+  });
+
   test("should start each of the action's scripts with the same Bun options", () => {
     const commands = readMetadata("action.yml")
       .replace(/\\\n\s*/g, "")

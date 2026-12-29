@@ -435,6 +435,7 @@ runs:
       env:
         BASH_ENV: ""
         LD_PRELOAD: ""
+        LD_AUDIT: ""
         LD_LIBRARY_PATH: ""
         NODE_OPTIONS: ""
         DYLD_INSERT_LIBRARIES: ""
@@ -447,6 +448,7 @@ runs:
         {
           echo "BASH_ENV="
           echo "LD_PRELOAD="
+          echo "LD_AUDIT="
           echo "LD_LIBRARY_PATH="
           echo "DYLD_INSERT_LIBRARIES="
           echo "DYLD_PRELOAD="
