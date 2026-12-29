@@ -60,8 +60,14 @@ export const listGitConfig = (env?: Env): ConfigEntry[] =>
   // Git names the repository's own config relative to this directory.
   listConfig(["--includes"], revParse("--show-toplevel") ?? process.cwd(), env);
 
-const expandHome = (path: string): string =>
-  path.replace(/^~(?=\/|$)/, () => process.env.HOME || homedir());
+/** As git expands a path in its config, such as ~/a or ~user/a. */
+const expandPath = (path: string): string =>
+  /^[~%]/.test(path)
+    ? (runGit(["-c", `x.path=${path}`, "config", "--type=path", "x.path"])
+        // It ends the output with a line break.
+        ?.slice(0, -1) ??
+      path.replace(/^~(?=\/|$)/, () => process.env.HOME || homedir()))
+    : path;
 
 /**
  * The files that git's config includes, whether or not they exist, hold a setting or
@@ -76,7 +82,7 @@ function includedConfig(entries: ConfigEntry[]): {
   const follow = (from: ConfigEntry[]) => {
     for (const { file, key, value } of from) {
       if (!value || !/^include(if\..*)?\.path$/s.test(key)) continue;
-      const path = resolve(file ? dirname(file) : ".", expandHome(value));
+      const path = resolve(file ? dirname(file) : ".", expandPath(value));
       if (files.has(path)) continue;
       files.add(path);
       const included = listConfig(["--file", path], process.cwd());
@@ -92,9 +98,9 @@ export const includedConfigFiles = (entries: ConfigEntry[]): string[] =>
   includedConfig(entries).files;
 
 // The programs that a .gitattributes can have git run on any file, and those that git
-// runs by itself with core.hooksPath turned off.
+// runs by itself with core.hooksPath turned off. Git LFS ignores the case of its settings.
 const PROGRAM =
-  /^(filter\..*\.(clean|process|smudge)|diff\.external|diff\..*\.(command|textconv)|hook\..*\.command|lfs\.extension\..*\.(clean|smudge)|lfs\.customtransfer\..*\.path|merge\..*\.driver)$/s;
+  /^(filter\..*\.(clean|process|smudge)|diff\.external|diff\..*\.(command|textconv)|hook\..*\.command|lfs\.extension\..*\.(clean|smudge)|lfs\.customtransfer\..*\.path|merge\..*\.driver)$/is;
 
 // These run nothing from the directory they are in, which is the repository's root, for
 // any arguments. Git for Windows sets astextplain itself.
@@ -225,10 +231,11 @@ function parsePipeline(command: string): string[][] | undefined {
  */
 function isSafe(command: string, locate: Locate): boolean {
   if (command === "") return true;
+  // Git for Windows runs commands in a shell that has /c/ for C:/.
+  const toNative = (word: string): string =>
+    sep === "\\" ? word.replace(/^\/([a-z])(?:\/|$)/i, "$1:/") : word;
   const isOutside = (word = ""): boolean => {
-    // Git for Windows runs commands in a shell that has /c/ for C:/.
-    const path =
-      sep === "\\" ? word.replace(/^\/([a-z])(?=\/|$)/i, "$1:") : word;
+    const path = toNative(word);
     // ".." goes up from where a link leads.
     return (
       isAbsolute(path) &&
@@ -236,12 +243,22 @@ function isSafe(command: string, locate: Locate): boolean {
       locate(resolve(path)).length === 0
     );
   };
-  // One with a dot could name a file in the repository's root. A colon after one letter
-  // is a Windows drive's.
+  // Any other word could name a file in the repository's root, also as an option's value
+  // or right after its letter. A colon after one letter is a Windows drive's. What has a
+  // space or a semicolon could be a command.
   const namesNoFileInside = (arg: string): boolean =>
-    arg
-      .split(/[=,]|(?<!(?:^|[=,])[a-z]):/i)
-      .every((part) => /^[\w%-]*$/.test(part) || isOutside(part));
+    /^[\w./:=%@+,-]*$/.test(arg) &&
+    arg.split(/[=,]|(?<!(?:^|[=,])[a-z]):/i).every(
+      (part, index) =>
+        /^(%\w|-?\d*)$/.test(part) ||
+        (index === 0 && /^-(-[\w-]*|\w?(%\w|\d*))$/.test(part)) ||
+        // A directory above the checkout has the pull request's files in it too.
+        (isOutside(part) &&
+          !isInside(
+            realPath(process.cwd()),
+            realPath(resolve(toNative(part))),
+          )),
+    );
 
   return !!parsePipeline(command)?.every(([program = "", ...args]) => {
     const name = basename(program);
@@ -253,11 +270,8 @@ function isSafe(command: string, locate: Locate): boolean {
       const [script, ...rest] = args;
       return isOutside(script) && rest.every(namesNoFileInside);
     }
-    // Another word could be a file that it runs.
-    const isFlag = (arg: string) => /^(-.*|%\w|\d+)$/.test(arg);
     return (
       !isInPath &&
-      args.every((arg) => isFlag(arg) || isOutside(arg)) &&
       ![program, ...args].some(
         (word) =>
           RUNS_OTHER_CODE.test(basename(word)) ||
@@ -267,6 +281,17 @@ function isSafe(command: string, locate: Locate): boolean {
     );
   });
 }
+
+/**
+ * Whether the shell would run the same program as Git LFS, which doesn't expand its own
+ * settings: to it, ~/a is a file in the checkout. It takes all of a path as one name,
+ * and splits other commands at each single space.
+ */
+const isSameWithoutShell = ({ key, value }: ConfigEntry): boolean =>
+  !/^lfs\./i.test(key) ||
+  !(/\.path$/i.test(key) ? /[\s~$"'|]/ : /[~$"'|]|[^\S ]|^ | $| {2}/).test(
+    value,
+  );
 
 /**
  * For a pull request whose author doesn't have write access, both before its head is
@@ -319,19 +344,39 @@ export function refuseGitProgramsInCheckout(): void {
   const lastValues = (entries: ConfigEntry[]): ConfigEntry[] => [
     ...new Map(entries.map((entry) => [entry.key, entry])).values(),
   ];
-  const programs = [
+  const settings = [
     ...views.flatMap(lastValues),
     ...included.entries.filter(({ file }) => !activeFiles.has(file ?? "")),
-  ].filter(({ key }) => PROGRAM.test(key));
+  ];
+  const ownPrograms = settings.filter(({ key }) => PROGRAM.test(key));
+  const programs = ownPrograms.flatMap(({ key, value }): ConfigEntry[] => {
+    // Git LFS has the shell run a custom transfer's path with its args.
+    const argsKey = key.replace(/\.path$/i, ".args").toLowerCase();
+    const args = settings.filter(
+      (setting) =>
+        value !== "" &&
+        argsKey !== key.toLowerCase() &&
+        setting.key.toLowerCase() === argsKey,
+    );
+    return args.length === 0
+      ? [{ key, value }]
+      : args.map((arg) => ({
+          key: `${key} with ${arg.key}`,
+          value: `${value} ${arg.value}`,
+        }));
+  });
   // It's the same as diff.external.
   const key = "GIT_EXTERNAL_DIFF";
   programs.push({ key, value: process.env[key] ?? "" });
   const unsafe = new Set(
-    programs.flatMap(({ key, value }) => (isSafe(value, locate) ? [] : [key])),
+    [
+      ...ownPrograms.filter((entry) => !isSameWithoutShell(entry)),
+      ...programs.filter(({ value }) => !isSafe(value, locate)),
+    ].map(({ key }) => key),
   );
   if (unsafe.size > 0) {
     throw new Error(
-      `Git's config in this job could run programs from the checkout (${[...unsafe].join(", ")}), which a pull request from an author without write access could replace. Set each of these to the full path of a program outside the checkout, such as a script in RUNNER_TEMP, or unset it in this job. See docs/security.md in anthropics/claude-code-action.`,
+      `Git's config in this job could run programs from the checkout (${[...unsafe].join(", ")}), which a pull request from an author without write access could replace. Set each of these to the full path of a program outside the checkout, such as a script in RUNNER_TEMP, without arguments that could name a file, or unset it in this job. See docs/security.md in anthropics/claude-code-action.`,
     );
   }
 }

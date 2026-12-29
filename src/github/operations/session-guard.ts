@@ -1,19 +1,24 @@
 import * as core from "@actions/core";
 import { execFileSync } from "child_process";
 import {
+  chmodSync,
   closeSync,
   constants,
+  existsSync,
   fchmodSync,
   fchownSync,
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
+  rmdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "fs";
 import { homedir, tmpdir } from "os";
@@ -495,6 +500,82 @@ export function clearSessionState(): void {
     } catch (error) {
       core.warning(`Could not remove ${name} (${codeOf(error)})`);
     }
+  }
+}
+
+/** Refuses the worktrees that Claude can ask for with its tools. See blockWorktrees. */
+export const WORKTREE_DENY_RULES = [
+  "EnterWorktree",
+  "Agent(isolation:worktree)",
+];
+
+// Git can't add a worktree while this file is where it keeps its list of them.
+const WORKTREES_BLOCKED = "Worktrees are off while Claude runs\n";
+
+/** Whether the checkout is a worktree itself. Its list is then also that of other jobs. */
+function isLinkedWorktree(): boolean {
+  const path = resolveGitPath("commondir");
+  return path !== null && existsSync(path);
+}
+
+/**
+ * Keeps the session from adding git worktrees. Hooks run in the directory where Claude
+ * or a subagent works, and the action restores the trusted branch's config only in the
+ * checkout. Unlike the rules, this covers an agent whose definition asks for a worktree,
+ * and unlike a hook it works where hooks are turned off. Worktrees that are there already
+ * can still be used.
+ *
+ * @returns A function that undoes it.
+ */
+export function blockWorktrees(): () => void {
+  const list = resolveGitPath("worktrees");
+  if (!list) return () => {};
+  const isShared = isLinkedWorktree();
+  if (!isShared) {
+    try {
+      rmdirSync(list); // Git does this too when it's empty.
+    } catch {
+      // Most checkouts have none.
+    }
+    try {
+      const { mode } = statSync(list);
+      chmodSync(list, mode & ~0o200);
+    } catch (error) {
+      if (codeOf(error) === "ENOENT") writeFileSync(list, WORKTREES_BLOCKED);
+    }
+  }
+  try {
+    // Root, for example, can write to it anyway.
+    rmdirSync(mkdtempSync(join(list, "probe-")));
+    core.warning(
+      "This repository has git worktrees already, so the action couldn't keep agents whose definition asks for a worktree from getting one. See docs/security.md in anthropics/claude-code-action.",
+    );
+  } catch {
+    // Git can't add one either.
+  }
+  return () => {
+    if (!isShared) allowWorktrees(list);
+  };
+}
+
+/** Undoes blockWorktrees. With no argument, for a run in this checkout that was killed. */
+export function allowWorktrees(
+  list = isLinkedWorktree() ? null : resolveGitPath("worktrees"),
+): void {
+  if (!list) return;
+  try {
+    const stats = statSync(list, { throwIfNoEntry: false });
+    if (stats?.isDirectory() && !(stats.mode & 0o200)) {
+      chmodSync(list, stats.mode | 0o200);
+    } else if (
+      stats?.isFile() && // The session can leave a pipe, which would never end.
+      stats.size === WORKTREES_BLOCKED.length &&
+      readFileSync(list, "utf8") === WORKTREES_BLOCKED
+    ) {
+      rmSync(list);
+    }
+  } catch (error) {
+    core.warning(`Could not allow git worktrees again (${codeOf(error)})`);
   }
 }
 

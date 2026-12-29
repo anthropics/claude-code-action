@@ -43,6 +43,8 @@ import {
 } from "../github/validation/trigger";
 import {
   actionDenyRules,
+  allowWorktrees,
+  blockWorktrees,
   clearSessionState,
   disableGitPrograms,
   hideGitTokens,
@@ -52,6 +54,7 @@ import {
   prepareGitForSession,
   snapshotSessionFiles,
   tokenFileDenyRules,
+  WORKTREE_DENY_RULES,
 } from "../github/operations/session-guard";
 import { refuseGitProgramsInCheckout } from "../github/operations/git-programs";
 import { chooseConfigBranch } from "../github/operations/config-branch";
@@ -371,6 +374,7 @@ async function run() {
     const hooksOff = untrustedPrDisallowedTools.length > 0;
     disableGitPrograms({ hooks: hooksOff });
     clearSessionState();
+    allowWorktrees();
 
     console.log(
       `Preparing with mode: ${modeName} for event: ${context.eventName}`,
@@ -510,6 +514,7 @@ async function run() {
             ...untrustedPrDisallowedTools,
             ...toolConfigDenyRules(restoredToolConfig),
             ...configPathDenyRules,
+            ...WORKTREE_DENY_RULES,
           ]
         : []),
       ...signingKeyDenyRules(),
@@ -524,7 +529,10 @@ async function run() {
     const sessionToken = githubToken;
     const { allowedBots } = context.inputs;
     restoreSessionFiles = snapshotSessionFiles(() => {
-      // First, because git may not find a bare repository after the other.
+      const unblockWorktrees = isUntrustedCheckout
+        ? blockWorktrees()
+        : undefined;
+      // Before prepareGitForSession, after which git may not find a bare repository.
       const undo = hideGitTokens(
         sessionToken,
         new URL(GITHUB_SERVER_URL).origin,
@@ -533,7 +541,10 @@ async function run() {
         },
       );
       prepareGitForSession({ hooks: hooksOff });
-      return undo;
+      return () => {
+        unblockWorktrees?.();
+        undo?.();
+      };
     });
 
     let claudeResult: ClaudeRunResult;

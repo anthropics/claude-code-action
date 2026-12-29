@@ -6,18 +6,24 @@ const REVIEW_COPIES = ".claude-pr";
 // pinRestoredPaths in session-guard.ts writes this, and scripts/git-commit.sh reads it too.
 const RESTORED_PATHS = join(import.meta.dir, "../../scripts/.restored-paths");
 
+/** File systems can ignore case, and how a character is encoded. */
+const fold = (path: string): string => path.normalize("NFKC").toLowerCase();
+
 const isSameOrInside = (path: string, parent: string): boolean =>
-  path === parent || path.startsWith(`${parent}/`);
+  `${fold(path)}/`.startsWith(`${fold(parent)}/`);
 
 /** Whether a path matches one of the two forms of pathspec that pinRestoredPaths writes. */
 function matches(path: string, pathspec: string, orHolds: boolean): boolean {
   const name = pathspec.replace(/^:\([^)]*\)/, "");
   return name.startsWith("**/")
-    ? posix.basename(path) === name.slice("**/".length)
+    ? fold(posix.basename(path)) === fold(name.slice("**/".length))
     : isSameOrInside(path, name) || (orHolds && isSameOrInside(name, path));
 }
 
-/** The filter whose program git would run to store a file, other than Git LFS. */
+/**
+ * The filter whose program git would run to store a file, other than Git LFS. The session
+ * can edit .gitattributes, so this also counts the filters that files have without that.
+ */
 function filtersByPath(paths: string[], repoDir: string): Map<string, string> {
   // In a container, the checkout can belong to another user. These commands only read.
   const options = ["-c", "core.fsmonitor=false", "-c", "safe.directory=*"];
@@ -30,12 +36,16 @@ function filtersByPath(paths: string[], repoDir: string): Map<string, string> {
       maxBuffer: Infinity,
       env: { ...process.env, LC_ALL: "C" },
     });
+  const attributes = (source: string[]): string[] =>
+    git(
+      ["check-attr", ...source, "-z", "--stdin", "filter"],
+      paths.map((path) => `${path}\0`).join(""),
+    )
+      .split("\0")
+      .slice(0, -1);
   let fields: string[];
   try {
-    fields = git(
-      ["check-attr", "-z", "--stdin", "filter"],
-      paths.map((path) => `${path}\0`).join(""),
-    ).split("\0");
+    fields = [...attributes([]), ...attributes(["--cached"])];
   } catch (error) {
     // Commits through the API don't need a checkout, or git.
     const { code, message } = error as { code?: string; message?: string };
@@ -43,6 +53,11 @@ function filtersByPath(paths: string[], repoDir: string): Map<string, string> {
       return new Map();
     }
     throw new Error("Could not check these files for git filters");
+  }
+  try {
+    fields.push(...attributes(["--source=HEAD"]));
+  } catch {
+    // Git before 2.40 can't do this, and there can be no commit yet.
   }
   const hasProgram = (filter: string): boolean =>
     ["clean", "process"].some((key) => {
@@ -53,11 +68,15 @@ function filtersByPath(paths: string[], repoDir: string): Map<string, string> {
         throw new Error("Could not check these files for git filters");
       }
     });
+  const programs = new Map<string, boolean>();
   const filters = new Map<string, string>();
   // Each is a path, the attribute's name and its value
   for (let i = 0; i + 2 < fields.length; i += 3) {
     const filter = fields[i + 2]!;
-    if (filter !== "lfs" && hasProgram(filter)) filters.set(fields[i]!, filter);
+    if (!programs.has(filter)) {
+      programs.set(filter, filter !== "lfs" && hasProgram(filter));
+    }
+    if (programs.get(filter)) filters.set(fields[i]!, filter);
   }
   return filters;
 }

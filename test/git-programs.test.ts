@@ -119,6 +119,15 @@ describe("refuseGitProgramsInCheckout", () => {
     "/opt/filter /etc/a:@/repo/filter.yml",
     "/opt/filter --config=filter.yml",
     "/opt/filter --config=~/filter.yml",
+    "/opt/filter --config=filter",
+    "/opt/filter --config filter",
+    "/opt/filter -cfilter",
+    "/opt/filter --config=/etc/a,filter",
+    "/opt/filter --config=--filter",
+    "/opt/filter --plugins=@",
+    "/usr/bin/flock /tmp/lock -c '/bin/sh scripts/filter'",
+    "bash /opt/filter.sh filter",
+    "/usr/bin/python3 /opt/filter.py -cfilter",
     "sed '1e ./scripts/filter'",
     "/usr/bin/sed -f /opt/filter.sed",
     "/usr/bin/awk '/REV/{system(\"./scripts/filter\")} 1'",
@@ -154,12 +163,13 @@ describe("refuseGitProgramsInCheckout", () => {
     "cat | tr 'a-z' n-za-m",
     '"$RUNNER_TEMP"/filter',
     "${RUNNER_TEMP}/filter %f",
-    "'@/temp/other filter' --name=x %f",
+    "'@/temp/other filter' --size=-3 -n5 -q -L%f %f",
+    "/opt/filter --paths=/etc/a:/etc/b -- %f",
     "~/bin/filter",
     "/opt/filter.sh %f",
     "/opt/python-filter.py",
     "$HOME/bin/filter --config=/etc/filter.yml",
-    "bash /opt/filter.sh %f",
+    "bash /opt/filter.sh --clean %f",
     "/usr/bin/python3 @/temp/filter --width 3",
     "@/repo/.git/filter",
   ])("allows %j", (command) => {
@@ -180,6 +190,45 @@ describe("refuseGitProgramsInCheckout", () => {
   ])("checks %s", (key) => {
     git("config", "--global", key, "./scripts/filter");
     expect(refuseGitProgramsInCheckout).toThrow(`(${key})`);
+  });
+
+  test.each([
+    ["/usr/bin/timeout", "30 ./scripts/filter", true],
+    ["/usr/bin/timeout", "30 scripts/filter", true],
+    ["/opt/agent", "; ./scripts/filter", true],
+    ["/opt/agent", "--stdio /srv/lfs", false],
+    ["/usr/bin/python3", "/opt/agent.py", false],
+    ["", "--stdio ./scripts", false],
+  ])("checks %s with the arguments %j", (path, args, isRefused) => {
+    git("config", "--global", "lfs.customtransfer.x.path", path);
+    git("config", "lfs.customtransfer.X.args", args);
+    const run = expect(refuseGitProgramsInCheckout);
+    if (isRefused)
+      run.toThrow("(lfs.customtransfer.x.path with lfs.customtransfer.X.args)");
+    else run.not.toThrow();
+  });
+
+  test.each([
+    ["lfs.extension.x.clean", "~/bin/filter %f"],
+    ["lfs.extension.x.smudge", '"$RUNNER_TEMP"/filter'],
+    ["lfs.extension.x.clean", "cat\t/opt/filter"],
+    ["lfs.extension.x.clean", "python3  /opt/filter.py"],
+    ["lfs.customtransfer.x.path", "$RUNNER_TEMP/filter"],
+    ["lfs.customtransfer.x.path", "cat ./scripts/filter"],
+  ])("refuses %s as %j, which Git LFS doesn't expand", (key, value) => {
+    git("config", key, value);
+    expect(refuseGitProgramsInCheckout).toThrow(`(${key})`);
+  });
+
+  test("allows Git LFS's programs outside the checkout", () => {
+    git("config", "lfs.extension.x.clean", "/opt/filter.sh %f");
+    git("config", "lfs.customtransfer.x.path", "/opt/agent");
+    expect(refuseGitProgramsInCheckout).not.toThrow();
+  });
+
+  test("checks Git LFS's settings in any case", () => {
+    git("config", "lfs.Extension.x.clean", "./scripts/filter");
+    expect(refuseGitProgramsInCheckout).toThrow("(lfs.Extension.x.clean)");
   });
 
   test("leaves settings alone that .gitattributes can't choose", () => {
