@@ -77,6 +77,13 @@ jobs:
 
 Want visual progress tracking for PR reviews? Use `track_progress: true` to get tracking comments like in v0.x:
 
+> **Security:** Progress tracking uses tag mode, which adds tools for GitHub
+> operations and committing changes. The default permission mode also allows
+> edits inside the workspace. The `--allowedTools` list below adds to those
+> permissions; it does not restrict them. For a review without these tag-mode
+> permissions, omit `track_progress` and choose a suitable
+> [permission mode](./usage.md#permission-mode).
+
 ```yaml
 name: Claude Auto Review with Tracking
 on:
