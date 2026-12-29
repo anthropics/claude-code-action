@@ -2042,7 +2042,7 @@ describe("GitHub's rendering of the body", () => {
   });
   const fetch = (
     octokits: ReturnType<typeof mockOctokits>,
-    extra: { originalBody?: string },
+    extra: { originalBody?: string; requestText?: string },
   ) =>
     fetchGitHubData({
       octokits: octokits as any,
@@ -2086,6 +2086,21 @@ describe("GitHub's rendering of the body", () => {
     );
 
     expect(result.contextData.bodyHTML).toBeUndefined();
+  });
+
+  it("renders the request to leave out what GitHub doesn't display", async () => {
+    const render = jest.fn().mockResolvedValue({ data: "<p>@claude fix</p>" });
+    const octokits = mockOctokits("Body", "<p>Body</p>", render);
+
+    const plain = await fetch(octokits, { requestText: "@claude fix `x`" });
+    expect(plain.requestText).toBe("@claude fix `x`");
+    expect(render).not.toHaveBeenCalled();
+
+    const result = await fetch(octokits, {
+      requestText: "@claude fix <!-- note -->",
+    });
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(result.requestText).toBe("@claude fix ");
   });
 });
 

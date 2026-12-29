@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwd > \"$RUNNER_TEMP/plugin-directory\""
+          }
+        ]
+      }
+    ]
+  }
+}

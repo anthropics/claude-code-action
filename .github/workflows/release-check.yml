@@ -1,0 +1,364 @@
+# Temporary: runs the action on real runners before a release. Not for merging.
+name: Release check
+
+on:
+  pull_request:
+    # A label picks the cases: a tracked run stops if the branch moved after its event
+    types: [labeled]
+
+# One run at a time, because each case pushes to the pull request's branch
+concurrency: release-check
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+
+jobs:
+  cases:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz' && github.event.label.name != 'windows' && github.event.label.name != 'mcp'
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      list: ${{ steps.pick.outputs.list }}
+    steps:
+      - id: pick
+        env:
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          case "$LABEL" in
+            documentation) list='[{"case":"tracked-checkout-v6","checkout":"v6"}]' ;;
+            question) list='[{"case":"tracked-checkout-v4","checkout":"v4"}]' ;;
+            enhancement) list='[{"case":"tracked-commit-signing","checkout":"v6","api_signing":"true"}]' ;;
+            dev-experience) list='[{"case":"tracked-ssh-signing","checkout":"v6","ssh_signing":"true"}]' ;;
+            invalid) list='[{"case":"prompt-checkout-v6","checkout":"v6","prompt":"true"},{"case":"prompt-checkout-v4","checkout":"v4","prompt":"true"},{"case":"prompt-allowed-bots","checkout":"v6","prompt":"true","bots":"dependabot[bot]"}]' ;;
+            *) exit 1 ;;
+          esac
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: cases
+    name: ${{ matrix.case }}
+    runs-on: ubuntu-24.04-firewall
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.cases.outputs.list) }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ github.head_ref }}
+    steps:
+      - name: Checkout (v6)
+        if: matrix.checkout == 'v6'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.head_ref }}
+
+      - name: Checkout (v4)
+        if: matrix.checkout == 'v4'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+
+      - name: Make a throwaway signing key
+        id: key
+        if: matrix.ssh_signing == 'true'
+        run: |
+          ssh-keygen -q -t ed25519 -N '' -C release-check -f "$RUNNER_TEMP/key"
+          while IFS= read -r line; do echo "::add-mask::$line"; done < "$RUNNER_TEMP/key"
+          { echo 'key<<END_OF_KEY'; cat "$RUNNER_TEMP/key"; echo END_OF_KEY; } >> "$GITHUB_OUTPUT"
+          rm "$RUNNER_TEMP/key"
+
+      - name: Note the branch's commit
+        id: before
+        run: |
+          echo "sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)" >> "$GITHUB_OUTPUT"
+          git config --list --show-scope --name-only | sort > "$RUNNER_TEMP/settings-before.txt"
+
+      - name: Run the action
+        id: claude
+        uses: anthropics/claude-code-action@0569eecb7750973246dea196ef613cb6082ac9cc
+        with:
+          github_token: ${{ github.token }}
+          anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          anthropic_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          anthropic_service_account_id: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          use_commit_signing: ${{ matrix.api_signing || 'false' }}
+          ssh_signing_key: ${{ steps.key.outputs.key }}
+          allowed_bots: ${{ matrix.bots }}
+          # Tracked runs take the same path as a mention: a comment, the mention prompt, and its git setup
+          track_progress: ${{ matrix.prompt != 'true' }}
+          prompt: |
+            Append one line holding the next number to release-check.md in the repository root.
+            Commit only that file with the message "Release check", and push to the pull request's branch. Do nothing else.
+          claude_args: |
+            --permission-mode auto
+            --model claude-opus-5
+            ${{ matrix.prompt && '--allowedTools "Edit,Write,Bash(git add:*),Bash(git commit:*),Bash(git push:*)"' || '' }}
+
+      - name: Check that the signing key is gone
+        if: always() && matrix.ssh_signing == 'true'
+        run: test ! -e ~/.ssh/claude_signing_key
+
+      - name: Check the MCP servers and their config
+        if: always()
+        env:
+          LOG: ${{ steps.claude.outputs.execution_file }}
+          TRACKED: ${{ matrix.prompt != 'true' }}
+        run: |
+          test "$(find "$RUNNER_TEMP" -maxdepth 1 -name 'claude-mcp-config-*' | wc -l)" -eq 0
+          jq -c '.[] | select(.type == "system" and .subtype == "init") | .mcp_servers' "$LOG"
+          jq -r '[.[] | .message.content? | arrays | .[]] as $c | [$c[] | select(.type == "tool_use" and (.name | startswith("mcp__")))][] | .id as $id | "\(.name) \(if any($c[]; .type == "tool_result" and .tool_use_id == $id and (.is_error | not)) then "ok" else "failed" end)"' "$LOG" | tee "$RUNNER_TEMP/mcp-calls"
+          if [ "$TRACKED" = true ]; then grep -q 'update_claude_comment ok' "$RUNNER_TEMP/mcp-calls"; fi
+
+      - name: Check that Claude's commit reached the branch
+        if: always()
+        env:
+          BEFORE: ${{ steps.before.outputs.sha }}
+          WANT_API_SIGNATURE: ${{ matrix.api_signing }}
+          WANT_SSH_SIGNATURE: ${{ matrix.ssh_signing }}
+        run: |
+          after=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)
+          gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$after" > "$RUNNER_TEMP/compare.json"
+          jq -r '"commits: \(.ahead_by)", (.commits[] | "\(.sha[0:7]) \(.commit.author.name) verified=\(.commit.verification.verified) (\(.commit.verification.reason))"), (.files[]? | .filename)' "$RUNNER_TEMP/compare.json"
+          jq -e '.ahead_by == 1 and ([.files[].filename] == ["release-check.md"])' "$RUNNER_TEMP/compare.json"
+          if [ "$WANT_API_SIGNATURE" = true ]; then jq -e '.commits[0].commit.verification.verified' "$RUNNER_TEMP/compare.json"; fi
+          if [ "$WANT_SSH_SIGNATURE" = true ]; then jq -e '.commits[0].commit.verification.signature | startswith("-----BEGIN SSH SIGNATURE")' "$RUNNER_TEMP/compare.json"; fi
+
+      - name: Check that a later step can still push
+        if: always()
+        run: |
+          git status --short
+          git config --list --show-scope --name-only | sort | diff "$RUNNER_TEMP/settings-before.txt" - || echo "Settings differ from before the run, see above"
+          git fetch -q origin "$BRANCH"
+          git -c user.name=release-check -c user.email=release-check@users.noreply.github.com -c commit.gpgsign=false \
+            commit-tree -p FETCH_HEAD -m "Release check: push from a later step" "FETCH_HEAD^{tree}" > "$RUNNER_TEMP/sha"
+          git lfs version
+          if env -u GH_TOKEN GIT_TERMINAL_PROMPT=0 git push --dry-run origin "$(cat "$RUNNER_TEMP/sha"):refs/heads/$BRANCH"; then echo "Without GH_TOKEN: can push"; else echo "Without GH_TOKEN: can't push"; fi
+          git push origin "$(cat "$RUNNER_TEMP/sha"):refs/heads/$BRANCH"
+
+  # A mention. Its event runs workflows from main only, so this gives the action's own script
+  # the event that a comment with the text below would send.
+  mention:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz' && github.event.label.name == 'mcp'
+    runs-on: ubuntu-24.04-firewall
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ github.head_ref }}
+      NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+
+      - name: Get the action and make the comment's event
+        env:
+          TEXT: |
+            @claude Please make **one** small change:
+
+            - Append one line to `release-check.md` in the repository root that reads exactly `mention`.
+            - Commit only that file with the message "Release check", and push it to the branch of [this pull request](https://github.com/anthropics/claude-code-action/pull/2175).
+
+            Do nothing else.
+        run: |
+          git clone -q "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/action"
+          cd "$RUNNER_TEMP/action"
+          git checkout -q 0569eecb7750973246dea196ef613cb6082ac9cc
+          bun install --production
+          yq '.runs.steps[] | select(.id == "run") | .run' action.yml > "$RUNNER_TEMP/run.sh"
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/issues/$NUMBER/comments?per_page=100" --jq '[.[] | select(.user.login == "mhegazy")][-1]' > "$RUNNER_TEMP/comment.json"
+          gh api "$repo/issues/$NUMBER" > "$RUNNER_TEMP/issue.json"
+          gh api "$repo" > "$RUNNER_TEMP/repo.json"
+          jq -n --slurpfile c "$RUNNER_TEMP/comment.json" --slurpfile i "$RUNNER_TEMP/issue.json" --slurpfile r "$RUNNER_TEMP/repo.json" \
+            '{action: "created", comment: ($c[0] + {body: env.TEXT, created_at: (now | todate), updated_at: (now | todate)}), issue: $i[0], repository: $r[0], sender: $c[0].user}' > "$RUNNER_TEMP/event.json"
+          echo "before=$(gh api "$repo/git/ref/heads/$BRANCH" --jq .object.sha)" >> "$GITHUB_ENV"
+
+      - name: Run the action's script
+        env:
+          TRIGGER_PHRASE: "@claude"
+          OVERRIDE_GITHUB_TOKEN: ${{ github.token }}
+          DEFAULT_WORKFLOW_TOKEN: ${{ github.token }}
+          RESTRICT_UNTRUSTED_PRS: "true"
+          ALLOW_FORK_PRS: "false"
+          BRANCH_PREFIX: claude/
+          BOT_ID: "41898282"
+          BOT_NAME: claude[bot]
+          INCLUDE_FIX_LINKS: "true"
+          ALL_INPUTS: "{}"
+          BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0"
+          INPUT_PROMPT_FILE: ${{ runner.temp }}/claude-prompts/claude-prompt.txt
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          CLAUDE_ARGS: --permission-mode auto --model claude-opus-5
+        run: |
+          export GITHUB_ACTION_PATH="$RUNNER_TEMP/action"
+          export GITHUB_EVENT_NAME=issue_comment GITHUB_EVENT_PATH="$RUNNER_TEMP/event.json" GITHUB_REF=refs/heads/main
+          unset GITHUB_HEAD_REF GITHUB_BASE_REF
+          bash --noprofile --norc -e -o pipefail "$RUNNER_TEMP/run.sh"
+
+      - name: Check that the request is the comment's text as typed
+        if: always()
+        run: |
+          jq -rj '.comment.body | sub("^@claude\\s*"; "") | sub("\\s*$"; "")' "$RUNNER_TEMP/event.json" > "$RUNNER_TEMP/expected.txt"
+          test -s "$RUNNER_TEMP/expected.txt"
+          diff "$RUNNER_TEMP/expected.txt" "$RUNNER_TEMP/claude-prompts/claude-user-request.txt"
+
+      - name: Check the commit
+        if: always()
+        run: |
+          git fetch -q origin "$BRANCH"
+          test "$(git diff --name-only "$before" FETCH_HEAD)" = release-check.md
+          git diff "$before" FETCH_HEAD | grep -Fx '+mention'
+
+  # The action on Windows and macOS, with a stand-in for the model, against the last release for comparison
+  platform:
+    name: ${{ matrix.os }} ${{ matrix.version }} ${{ matrix.bun }} ${{ matrix.stops && 'stops' || '' }} config as ${{ matrix.config }}
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'claude/project-thread-iudypz' && github.event.label.name == 'windows'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - { os: windows-latest, version: main, config: argument }
+          - { os: macos-latest, version: main, config: argument }
+          - { os: ubuntu-latest, version: main, config: argument }
+          - { os: ubuntu-latest, version: main, config: argument, bun: shell }
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ github.head_ref }}
+      ANTHROPIC_BASE_URL: http://127.0.0.1:8787
+      ANTHROPIC_MODEL: claude-opus-5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.head_ref }}
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+
+      - name: Start the stand-in
+        env:
+          COMMAND: echo next >> release-check.md && git add release-check.md && git -c user.name=release-check -c user.email=release-check@users.noreply.github.com commit -m "Release check" && git push origin HEAD
+        run: |
+          cp .github/release-check-server.ts "$RUNNER_TEMP/server.ts"
+          echo "before=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          nohup bun "$RUNNER_TEMP/server.ts" > "$RUNNER_TEMP/server.log" 2>&1 &
+          for _ in $(seq 20); do curl -s http://127.0.0.1:8787/ && break; sleep 1; done
+
+      # The action can't install Claude Code on Windows, so a workflow there brings its own
+      - name: Install Claude Code on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & ([scriptblock]::Create((irm https://claude.ai/install.ps1))) 2.1.348
+          "CLAUDE_EXE=$env:USERPROFILE\.local\bin\claude.exe" >> $env:GITHUB_ENV
+
+      - name: Install Claude Code for a run with its own executable
+        if: matrix.executable
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash -s 2.1.348
+          echo "CLAUDE_EXE=$HOME/.local/bin/claude" >> "$GITHUB_ENV"
+
+      # A Bun of the workflow's own: the program itself, or a wrapper that closes what it inherits
+      - name: Choose Bun
+        if: matrix.bun
+        env:
+          KIND: ${{ matrix.bun }}
+        run: |
+          bash --version | head -1
+          real=$(command -v bun)
+          if [ "$KIND" = wrapper ]; then
+            mkdir "$RUNNER_TEMP/wrapper"
+            printf '#!%s\nimport subprocess, sys\nsys.exit(subprocess.run(["%s", *sys.argv[1:]]).returncode)\n' "$(command -v python3)" "$real" > "$RUNNER_TEMP/wrapper/bun"
+            chmod +x "$RUNNER_TEMP/wrapper/bun"
+            real="$RUNNER_TEMP/wrapper/bun"
+          elif [ "$KIND" = shell ]; then
+            mkdir "$RUNNER_TEMP/wrapper"
+            printf '#!/bin/sh\nexec "%s" "$@"\n' "$real" > "$RUNNER_TEMP/wrapper/bun"
+            chmod +x "$RUNNER_TEMP/wrapper/bun"
+            real="$RUNNER_TEMP/wrapper/bun"
+          fi
+          "$real" --version
+          echo "BUN_PATH=$real" >> "$GITHUB_ENV"
+
+      - name: Run the last release
+        if: matrix.version == 'last-release'
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          github_token: ${{ github.token }}
+          anthropic_api_key: not-a-key
+          path_to_claude_code_executable: ${{ env.CLAUDE_EXE }}
+          prompt: Release check
+          claude_args: --allowedTools Bash
+
+      - name: Run main
+        id: main
+        if: matrix.version == 'main'
+        continue-on-error: ${{ matrix.stops || false }}
+        uses: anthropics/claude-code-action@0569eecb7750973246dea196ef613cb6082ac9cc
+        with:
+          github_token: ${{ github.token }}
+          anthropic_api_key: not-a-key
+          path_to_claude_code_executable: ${{ env.CLAUDE_EXE }}
+          path_to_bun_executable: ${{ env.BUN_PATH }}
+          allowed_non_write_users: ${{ matrix.stops && '*' || '' }}
+          prompt: Release check
+          plugin_marketplaces: ./release-check-plugins
+          plugins: note@release-check
+          allowed_bots: ${{ matrix.bots }}
+          claude_args: --allowedTools Bash,mcp__github_ci__get_ci_status
+
+      - name: Check the MCP server and its config
+        if: always() && !matrix.stops
+        env:
+          WANT: ${{ matrix.config }}
+        run: |
+          cat "$RUNNER_TEMP/server.log"
+          grep -q '^config as: '"$WANT"'$' "$RUNNER_TEMP/server.log"
+          grep -q '^get_ci_status: ok$' "$RUNNER_TEMP/server.log"
+          test "$(find "$RUNNER_TEMP" -maxdepth 1 -name 'claude-mcp-config-*' | wc -l)" -eq 0
+
+      - name: Check that the run stopped without a commit
+        if: always() && matrix.stops
+        run: |
+          test "${{ steps.main.outcome }}" = failure
+          cat "$RUNNER_TEMP/server.log"
+          git fetch -q origin "$BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$before"
+
+      - name: Check the pushed commit, then push from a later step
+        if: always() && !matrix.stops
+        run: |
+          cat "$RUNNER_TEMP/server.log"
+          echo "Workspace: $(pwd)"
+          echo "The plugin ran in: $(cat "$RUNNER_TEMP/plugin-directory")"
+          test "$(cat "$RUNNER_TEMP/plugin-directory")" -ef .
+          git status --short
+          git fetch -q origin "$BRANCH"
+          git diff --stat "$before" FETCH_HEAD
+          test "$(git rev-list --count "$before..FETCH_HEAD")" = 1
+          sha=$(git -c user.name=release-check -c user.email=release-check@users.noreply.github.com \
+            commit-tree -p FETCH_HEAD -m "Release check: push from a later step" "FETCH_HEAD^{tree}")
+          git lfs version
+          if env -u GH_TOKEN GIT_TERMINAL_PROMPT=0 git push --dry-run origin "$sha:refs/heads/$BRANCH"; then echo "Without GH_TOKEN: can push"; else echo "Without GH_TOKEN: can't push"; fi
+          git push origin "$sha:refs/heads/$BRANCH"
