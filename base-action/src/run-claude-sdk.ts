@@ -9,6 +9,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ParsedSdkOptions } from "./parse-sdk-options";
 import { writeExecutionFile } from "./execution-file";
+import { moveMcpConfigToFile } from "./mcp-config-file";
 
 export type ClaudeRunResult = {
   executionFile?: string;
@@ -215,12 +216,17 @@ export async function runClaudeWithSdk(
   const messages: SDKMessage[] = [];
   let resultMessage: SDKResultMessage | undefined;
 
+  const mcpConfig = moveMcpConfigToFile(extraArgs);
   try {
-    const session = query({ prompt, options: sdkOptions });
+    const session = query({
+      prompt,
+      options: { ...sdkOptions, extraArgs: mcpConfig.extraArgs },
+    });
     for await (const message of session) {
       messages.push(message);
 
       if (message.type === "system" && message.subtype === "init") {
+        mcpConfig.remove();
         // A session that can't use auto mode starts in Manual without an error.
         if (fallbackPermissionMode && message.permissionMode === "default") {
           core.warning(
@@ -261,6 +267,7 @@ export async function runClaudeWithSdk(
     await writeExecutionFile(messages);
     throw new Error(`SDK execution error: ${error}`);
   } finally {
+    mcpConfig.remove();
     releasePrompt();
   }
 
