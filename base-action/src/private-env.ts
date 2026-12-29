@@ -1,15 +1,18 @@
-import { closeSync, readFileSync } from "fs";
+import { closeSync, fstatSync, readFileSync } from "fs";
 
 /**
  * Takes in the variables that action.yml passes through a pipe, which keeps them out of
- * the environment that the process starts with.
+ * the environment that the process starts with. Returns whether there was a pipe.
  */
-export function readPrivateEnv(): void {
+export function readPrivateEnv(): boolean {
   const fd = Number(process.env.ACTION_PRIVATE_ENV_FD);
   delete process.env.ACTION_PRIVATE_ENV_FD;
-  if (!fd) return;
+  if (!fd) return false;
   let entries: string;
   try {
+    // Where a wrapper closed the pipe, the number can be that of a file of Bun's own,
+    // such as /dev/urandom, which never ends.
+    if (!fstatSync(fd).isFIFO()) throw new Error("not a pipe");
     entries = readFileSync(fd, "utf8");
     closeSync(fd);
   } catch {
@@ -22,4 +25,5 @@ export function readPrivateEnv(): void {
     const value = entry.slice(end + 1);
     if (end > 0 && value) process.env[entry.slice(0, end)] = value;
   }
+  return true;
 }
