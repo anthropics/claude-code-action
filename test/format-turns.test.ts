@@ -395,6 +395,36 @@ describe("formatGroupedContent", () => {
 });
 
 describe("formatTurnsFromData", () => {
+  test("reports the result subtype when a run reaches its turn limit", () => {
+    const report = formatTurnsFromData([
+      {
+        type: "result",
+        subtype: "error_max_turns",
+        duration_ms: 1500,
+      },
+    ]);
+
+    expect(report).toContain("## ❌ Final Result");
+    expect(report).toContain("error_max_turns");
+    expect(report).not.toContain("## ✅ Final Result");
+    expect(report).toContain("**Duration:** 1.5s");
+  });
+
+  test("reports an error even when the SDK uses the success subtype", () => {
+    const report = formatTurnsFromData([
+      {
+        type: "result",
+        subtype: "success",
+        is_error: true,
+        result: "Session stopped",
+      },
+    ]);
+
+    expect(report).toContain("## ❌ Final Result");
+    expect(report).toContain("Session stopped");
+    expect(report).not.toContain("## ✅ Final Result");
+  });
+
   test("handles empty data", () => {
     const result = formatTurnsFromData([]);
     expect(result).toBe("## Claude Code Report\n\n");
