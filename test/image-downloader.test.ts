@@ -750,7 +750,7 @@ describe("downloadCommentImages", () => {
     );
   });
 
-  test("should handle fetch errors", async () => {
+  test("should abort the unread response body on HTTP errors", async () => {
     const mockOctokit = createMockOctokit();
     const imageUrl = assetUrl(GUID_1);
     const signedUrl = signedUrlFor(GUID_1, ".png");
@@ -763,11 +763,18 @@ describe("downloadCommentImages", () => {
       },
     });
 
-    fetchSpy = spyOn(global, "fetch").mockResolvedValue({
-      ok: false,
-      status: 404,
-      statusText: "Not Found",
-    } as Response);
+    let signal: AbortSignal | null | undefined;
+    fetchSpy = spyOn(global, "fetch");
+    fetchSpy.mockImplementation((_input: unknown, init?: RequestInit) => {
+      signal = init?.signal;
+      // Headers have arrived, but the error body has not finished streaming.
+      return Promise.resolve(
+        new Response(new ReadableStream(), {
+          status: 404,
+          statusText: "Not Found",
+        }),
+      );
+    });
 
     const comments: CommentWithImages[] = [
       {
@@ -785,9 +792,11 @@ describe("downloadCommentImages", () => {
     );
 
     expect(result.size).toBe(0);
+    expect(signal?.aborted).toBe(true);
+    expect(fsWriteFileSpy).not.toHaveBeenCalled();
     expect(consoleErrorSpy).toHaveBeenCalledWith(
       `✗ Failed to download ${imageUrl}:`,
-      expect.any(Error),
+      expect.objectContaining({ message: "HTTP 404: Not Found" }),
     );
   });
 
