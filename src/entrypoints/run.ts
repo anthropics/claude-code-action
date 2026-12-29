@@ -101,11 +101,85 @@ export function buildInstallCommand(version: string): string {
   return `set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash -s -- ${version}`;
 }
 
+// The limits base-action/action.yml applies when `timeout` is available.
+const INSTALL_TIMEOUT_MS = 120_000;
+const INSTALL_KILL_GRACE_MS = 10_000;
+
+/**
+ * Run the install pipeline with a deadline, so a stalled download fails into
+ * the retry loop instead of hanging until the job times out.
+ *
+ * The pipeline gets its own process group because signalling only `bash` would
+ * leave `curl` and the installer running alongside the next attempt. A cancelled
+ * run still stops it, because onCancel() goes by process tree and not by group.
+ */
+export function runInstallCommand(
+  command: string,
+  timeoutMs: number = INSTALL_TIMEOUT_MS,
+  killGraceMs: number = INSTALL_KILL_GRACE_MS,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const useProcessGroup = process.platform !== "win32";
+    const child = spawn("bash", ["-c", command], {
+      stdio: "inherit",
+      detached: useProcessGroup,
+    });
+
+    const signalInstall = (signal: NodeJS.Signals) => {
+      try {
+        if (useProcessGroup && child.pid) {
+          process.kill(-child.pid, signal);
+        } else {
+          child.kill(signal);
+        }
+      } catch {
+        // The process group has already exited.
+      }
+    };
+
+    let timedOut = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      signalInstall("SIGTERM");
+      killTimer = setTimeout(() => signalInstall("SIGKILL"), killGraceMs);
+    }, timeoutMs);
+
+    const cleanup = () => {
+      clearTimeout(deadline);
+      clearTimeout(killTimer);
+    };
+
+    child.on("close", (code) => {
+      if (timedOut) {
+        // bash can exit while a descendant ignores the signal.
+        signalInstall("SIGKILL");
+      }
+      cleanup();
+      if (timedOut) {
+        // Exit 0 after the deadline may be a SIGTERM handler, not a finished
+        // install.
+        reject(new Error(`Install timed out after ${timeoutMs}ms`));
+      } else if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`Install failed with exit code ${code}`));
+      }
+    });
+    child.on("error", (error) => {
+      cleanup();
+      reject(error);
+    });
+  });
+}
+
 /**
  * Install Claude Code CLI, handling retry logic and custom executable paths.
  * Returns the absolute path to the claude executable.
  */
-export async function installClaudeCode(): Promise<string> {
+export async function installClaudeCode(
+  installTimeoutMs?: number,
+): Promise<string> {
   const customExecutable = process.env.PATH_TO_CLAUDE_CODE_EXECUTABLE;
   if (customExecutable) {
     if (/[\x00-\x1f\x7f]/.test(customExecutable)) {
@@ -136,18 +210,10 @@ export async function installClaudeCode(): Promise<string> {
   for (let attempt = 1; attempt <= 3; attempt++) {
     console.log(`Installation attempt ${attempt}...`);
     try {
-      await new Promise<void>((resolve, reject) => {
-        const child = spawn(
-          "bash",
-          ["-c", buildInstallCommand(claudeCodeVersion)],
-          { stdio: "inherit" },
-        );
-        child.on("close", (code) => {
-          if (code === 0) resolve();
-          else reject(new Error(`Install failed with exit code ${code}`));
-        });
-        child.on("error", reject);
-      });
+      await runInstallCommand(
+        buildInstallCommand(claudeCodeVersion),
+        installTimeoutMs,
+      );
       console.log("Claude Code installed successfully");
       // Add to PATH
       const homeBin = `${process.env.HOME}/.local/bin`;
@@ -163,7 +229,7 @@ export async function installClaudeCode(): Promise<string> {
           `Failed to install Claude Code after 3 attempts: ${error}`,
         );
       }
-      console.log("Installation failed, retrying...");
+      console.log(`Installation failed, retrying: ${error}`);
       await new Promise((resolve) => setTimeout(resolve, 5000));
     }
   }
