@@ -3,7 +3,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { readFile, realpath, stat } from "fs/promises";
-import { relative, resolve } from "path";
+import { relative, resolve, sep } from "path";
 import { constants } from "fs";
 import fetch from "node-fetch";
 import { GITHUB_API_URL } from "../github/api/config";
@@ -217,17 +217,21 @@ server.tool(
 
       // Validate all paths are within repository root and get full/relative paths
       const resolvedRepoDir = resolve(REPO_DIR);
+      const realRepoDir = await realpath(resolvedRepoDir);
       const validatedFiles = await Promise.all(
         files.map(async (filePath) => {
           const fullPath = await validatePathWithinRepo(filePath, REPO_DIR);
-          // Calculate the relative path for the git tree entry
-          // Use the original filePath (normalized) for the git path, not the symlink-resolved path
-          const normalizedPath = resolve(resolvedRepoDir, filePath);
-          const relativePath = normalizedPath.slice(resolvedRepoDir.length + 1);
+          // Preserve the logical repo-relative path for in-repo symlinks (e.g., docs/README.md -> ../README.md)
+          // while still supporting callers that pass canonical paths under a symlinked REPO_DIR.
+          const resolvedFilePath = resolve(resolvedRepoDir, filePath);
+          const relativePath =
+            resolvedFilePath === resolvedRepoDir ||
+            resolvedFilePath.startsWith(resolvedRepoDir + sep)
+              ? relative(resolvedRepoDir, resolvedFilePath)
+              : relative(realRepoDir, fullPath);
           return { fullPath, relativePath };
         }),
       );
-      const realRepoDir = await realpath(resolvedRepoDir);
       checkCommitPaths(
         validatedFiles.flatMap(({ fullPath, relativePath }) => [
           ...new Set([relativePath, relative(realRepoDir, fullPath)]),
@@ -437,11 +441,17 @@ server.tool(
       // already performed by the commit_files tool and rejects path traversal
       // ("../") and symlinked escapes as defense-in-depth.
       const resolvedRepoDir = resolve(REPO_DIR);
+      const realRepoDir = await realpath(resolvedRepoDir);
       const processedPaths = await Promise.all(
         paths.map(async (filePath) => {
-          await validatePathWithinRepo(filePath, REPO_DIR);
-          const normalizedPath = resolve(resolvedRepoDir, filePath);
-          return normalizedPath.slice(resolvedRepoDir.length + 1);
+          const fullPath = await validatePathWithinRepo(filePath, REPO_DIR);
+          // Preserve the logical repo-relative path for in-repo symlinks while still
+          // supporting callers that pass canonical paths under a symlinked REPO_DIR.
+          const resolvedFilePath = resolve(resolvedRepoDir, filePath);
+          return resolvedFilePath === resolvedRepoDir ||
+            resolvedFilePath.startsWith(resolvedRepoDir + sep)
+            ? relative(resolvedRepoDir, resolvedFilePath)
+            : relative(realRepoDir, fullPath);
         }),
       );
       checkCommitPaths(processedPaths, {
