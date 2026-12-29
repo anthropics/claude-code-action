@@ -1,7 +1,12 @@
 #!/usr/bin/env bun
 
 import { describe, test, expect, mock, spyOn, afterEach } from "bun:test";
-import { installPlugins } from "../src/install-plugins";
+import {
+  installPlugins,
+  marketplaceLabel,
+  maskMarketplaceSecrets,
+} from "../src/install-plugins";
+import * as core from "@actions/core";
 import * as childProcess from "child_process";
 
 describe("installPlugins", () => {
@@ -65,7 +70,7 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "install", "test-plugin"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -79,19 +84,19 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "install", "plugin1"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     expect(spy).toHaveBeenNthCalledWith(
       2,
       "claude",
       ["plugin", "install", "plugin2"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     expect(spy).toHaveBeenNthCalledWith(
       3,
       "claude",
       ["plugin", "install", "plugin3"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -105,7 +110,7 @@ describe("installPlugins", () => {
       1,
       "/custom/path/to/claude",
       ["plugin", "install", "test-plugin"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -119,13 +124,13 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "install", "plugin1"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     expect(spy).toHaveBeenNthCalledWith(
       2,
       "claude",
       ["plugin", "install", "plugin2"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -139,13 +144,13 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "install", "plugin1"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     expect(spy).toHaveBeenNthCalledWith(
       2,
       "claude",
       ["plugin", "install", "plugin2"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -188,13 +193,13 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "install", "org/plugin-name"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     expect(spy).toHaveBeenNthCalledWith(
       2,
       "claude",
       ["plugin", "install", "@scope/plugin"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -220,13 +225,13 @@ describe("installPlugins", () => {
       1,
       "/usr/local/bin/claude-custom",
       ["plugin", "install", "plugin-a"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     expect(spy).toHaveBeenNthCalledWith(
       2,
       "/usr/local/bin/claude-custom",
       ["plugin", "install", "plugin-b"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -292,7 +297,7 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "install", "plugin-v1.0.2"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -306,7 +311,7 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "install", "@scope/plugin-v1.0.0-beta.1"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -370,14 +375,14 @@ describe("installPlugins", () => {
         "add",
         "https://github.com/user/marketplace.git",
       ],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     // Second call: install plugin
     expect(spy).toHaveBeenNthCalledWith(
       2,
       "claude",
       ["plugin", "install", "test-plugin"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -394,20 +399,20 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "marketplace", "add", "https://github.com/user/m1.git"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     expect(spy).toHaveBeenNthCalledWith(
       2,
       "claude",
       ["plugin", "marketplace", "add", "https://github.com/user/m2.git"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     // Third call: install plugin
     expect(spy).toHaveBeenNthCalledWith(
       3,
       "claude",
       ["plugin", "install", "test-plugin"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -429,20 +434,20 @@ describe("installPlugins", () => {
         "add",
         "https://github.com/user/marketplace.git",
       ],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     // Next calls: install plugins
     expect(spy).toHaveBeenNthCalledWith(
       2,
       "claude",
       ["plugin", "install", "plugin1"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     expect(spy).toHaveBeenNthCalledWith(
       3,
       "claude",
       ["plugin", "install", "plugin2"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -460,7 +465,7 @@ describe("installPlugins", () => {
         "add",
         "https://github.com/user/marketplace.git",
       ],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -491,13 +496,13 @@ describe("installPlugins", () => {
         "add",
         "https://github.com/user/marketplace.git",
       ],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     expect(spy).toHaveBeenNthCalledWith(
       2,
       "claude",
       ["plugin", "marketplace", "add", "https://github.com/user/m2.git"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -541,7 +546,7 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "install", "test-plugin"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -587,13 +592,13 @@ describe("installPlugins", () => {
         "add",
         "https://github.com/user/marketplace.git",
       ],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     expect(spy).toHaveBeenNthCalledWith(
       2,
       "/custom/path/to/claude",
       ["plugin", "install", "test-plugin"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -607,13 +612,13 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "marketplace", "add", "./my-local-marketplace"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     expect(spy).toHaveBeenNthCalledWith(
       2,
       "claude",
       ["plugin", "install", "test-plugin"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -626,7 +631,7 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "marketplace", "add", "/home/user/my-marketplace"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -639,7 +644,7 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "marketplace", "add", "C:\\Users\\user\\marketplace"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -655,13 +660,13 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "marketplace", "add", "./local-marketplace"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
     expect(spy).toHaveBeenNthCalledWith(
       2,
       "claude",
       ["plugin", "marketplace", "add", "https://github.com/user/remote.git"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -674,7 +679,7 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "marketplace", "add", "../shared-plugins/marketplace"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -687,7 +692,7 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "marketplace", "add", "./plugins/my-org/my-marketplace"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
   });
 
@@ -700,7 +705,105 @@ describe("installPlugins", () => {
       1,
       "claude",
       ["plugin", "marketplace", "add", "./my.plugin.marketplace"],
-      { stdio: "inherit" },
+      { stdio: "inherit", env: expect.any(Object) },
     );
+  });
+
+  test("keeps the action's secrets from the plugin commands", async () => {
+    const secrets = {
+      ALL_INPUTS: "{}",
+      INPUT_SETTINGS: "{}",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.com",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "token",
+    };
+    const before = { ...process.env };
+    Object.assign(process.env, secrets, { GH_TOKEN: "kept" });
+    try {
+      const spy = createMockSpawn();
+      await installPlugins("./marketplace", "test-plugin");
+
+      expect(spy).toHaveBeenCalledTimes(2);
+      for (const [, , { env }] of spy.mock.calls as any[]) {
+        expect(env).toMatchObject({ GH_TOKEN: "kept", PATH: before.PATH });
+        for (const name of Object.keys(secrets)) {
+          expect(env).not.toHaveProperty(name);
+        }
+      }
+      expect(process.env).toMatchObject(secrets);
+    } finally {
+      for (const name of [...Object.keys(secrets), "GH_TOKEN"]) {
+        if (before[name] === undefined) delete process.env[name];
+        else process.env[name] = before[name];
+      }
+    }
+  });
+
+  test.each([
+    ["https://user:tokenvalue@x.com/a.git", "https://x.com/a.git"],
+    ["https://x.com/a.git?token=tokenvalue", "https://x.com/a.git"],
+    ["https://x.com/a.git", "https://x.com/a.git"],
+    ["user:tokenvalue@x.com/a.git", "the marketplace"],
+    ["//user:tokenvalue@x.com/a.git", "the marketplace"],
+    ["./local/marketplace", "./local/marketplace"],
+    ["/srv/marketplace", "/srv/marketplace"],
+  ])("names %p as %p", (input, expected) => {
+    expect(marketplaceLabel(input)).toBe(expected);
+  });
+
+  test.each([
+    "https://user:tokenvalue@x.com/a.git",
+    "https://x.com/a.git?token=tokenvalue",
+    "user:tokenvalue@x.com/a.git",
+    "//user:tokenvalue@x.com/a.git",
+    "https://x.com/a.git#tokenvalue",
+    "https://user:token%20value@x.com/a.git",
+    "https://tokenvalue@x.com/a.git",
+    "https://user:pass:tokenvalue@x.com/a.git",
+  ])("has the runner hide the credential in %p", (input) => {
+    const setSecret = spyOn(core, "setSecret").mockImplementation(() => {});
+    try {
+      maskMarketplaceSecrets(input);
+
+      const secret = input.includes("%20") ? "token value" : "tokenvalue";
+      const registered = setSecret.mock.calls.flat() as string[];
+      // Masking a longer piece that holds the token hides it in the URL too.
+      expect(registered.some((piece) => piece.includes(secret))).toBe(true);
+    } finally {
+      setSecret.mockRestore();
+    }
+  });
+
+  test("keeps a marketplace URL's credentials out of the log", async () => {
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      createMockSpawn();
+      await installPlugins(
+        "https://user:tokenvalue@example.com/org/market.git",
+        undefined,
+      );
+
+      const printed = log.mock.calls.flat().join("\n");
+      expect(printed).toContain("https://example.com/org/market.git");
+      expect(printed).not.toContain("tokenvalue");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("keeps a marketplace URL's credentials out of a validation error", async () => {
+    const setSecret = spyOn(core, "setSecret").mockImplementation(() => {});
+    try {
+      await expect(
+        installPlugins(
+          "https://user:tokenvalue@example.com/org/market.git?x=1",
+          undefined,
+        ),
+      ).rejects.toThrow(
+        /https:\/\/example\.com\/org\/market\.git \(marketplace 1\)/,
+      );
+      expect(setSecret.mock.calls.flat()).toContain("tokenvalue");
+    } finally {
+      setSecret.mockRestore();
+    }
   });
 });

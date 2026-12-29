@@ -4,7 +4,10 @@ import * as core from "@actions/core";
 import { dirname } from "path";
 import { preparePrompt } from "./prepare-prompt";
 import { runClaude } from "./run-claude";
-import { setupClaudeCodeSettings } from "./setup-claude-code-settings";
+import {
+  settingsDenyRules,
+  setupClaudeCodeSettings,
+} from "./setup-claude-code-settings";
 import { validateEnvironmentVariables } from "./validate-env";
 import { installPlugins } from "./install-plugins";
 import { onCancel } from "./cancel";
@@ -70,6 +73,7 @@ async function run() {
         workloadIdentity
           ? denyReadRules(dirname(workloadIdentity.tokenFile), "**")
           : [],
+        settingsDenyRules(),
       ]
         .flat()
         .join(","),

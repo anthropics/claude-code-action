@@ -1,6 +1,26 @@
 import { $ } from "bun";
 import { homedir } from "os";
+import { join } from "path";
 import { readFile } from "fs/promises";
+import { realpathSync } from "fs";
+import { denyReadRules, toRulePath } from "./rule-path";
+
+/**
+ * Rules that keep Claude's file tools from reading the settings the action writes, since
+ * the `settings` input can hold secrets.
+ */
+export function settingsDenyRules(homeDir = homedir()): string[] {
+  const directory = join(homeDir, ".claude");
+  const rules = denyReadRules(directory, "settings.json");
+  try {
+    rules.push(
+      `Read(${toRulePath(realpathSync(join(directory, "settings.json")))})`,
+    );
+  } catch {
+    // It doesn't exist yet
+  }
+  return [...new Set(rules)];
+}
 
 export async function setupClaudeCodeSettings(
   settingsInput?: string,
@@ -19,10 +39,7 @@ export async function setupClaudeCodeSettings(
     const existingSettings = await $`cat ${settingsPath}`.quiet().text();
     if (existingSettings.trim()) {
       settings = JSON.parse(existingSettings);
-      console.log(
-        `Found existing settings:`,
-        JSON.stringify(settings, null, 2),
-      );
+      console.log(`Found existing settings`);
     } else {
       console.log(`Settings file exists but is empty`);
     }
@@ -40,6 +57,10 @@ export async function setupClaudeCodeSettings(
       inputSettings = JSON.parse(settingsInput);
       console.log(`Parsed settings input as JSON`);
     } catch (e) {
+      // This isn't a path, and it can hold secrets, so it stays out of the messages.
+      if (settingsInput.trim().startsWith("{")) {
+        throw new Error("The settings input is not valid JSON");
+      }
       // If not JSON, treat as file path
       console.log(
         `Settings input is not JSON, treating as file path: ${settingsInput}`,

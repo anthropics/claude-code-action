@@ -1,9 +1,12 @@
 #!/usr/bin/env bun
 
-import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { setupClaudeCodeSettings } from "../src/setup-claude-code-settings";
+import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
+import {
+  settingsDenyRules,
+  setupClaudeCodeSettings,
+} from "../src/setup-claude-code-settings";
 import { tmpdir } from "os";
-import { mkdir, writeFile, readFile, rm } from "fs/promises";
+import { mkdir, writeFile, readFile, realpath, rm, symlink } from "fs/promises";
 import { join } from "path";
 
 const testHomeDir = join(
@@ -147,4 +150,54 @@ describe("setupClaudeCodeSettings", () => {
     expect(settings.newKey).toBe("newValue");
     expect(settings.model).toBe("claude-opus-4-1-20250805");
   });
+
+  test.skipIf(process.platform === "win32")(
+    "has a rule against reading the settings it wrote",
+    async () => {
+      await setupClaudeCodeSettings('{"env":{"KEY":"value"}}', testHomeDir);
+
+      expect(settingsDenyRules(testHomeDir)).toContain(
+        `Read(/${settingsPath})`,
+      );
+    },
+  );
+
+  test("does not log the settings it found", async () => {
+    await setupClaudeCodeSettings('{"env":{"KEY":"hidden"}}', testHomeDir);
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await setupClaudeCodeSettings(undefined, testHomeDir);
+
+      expect(log.mock.calls.flat().join("\n")).not.toContain("hidden");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("does not repeat a settings input that is not valid JSON", async () => {
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const input = '{"env":{"KEY":"hidden"},}';
+      await expect(setupClaudeCodeSettings(input, testHomeDir)).rejects.toThrow(
+        "The settings input is not valid JSON",
+      );
+      expect(log.mock.calls.flat().join("\n")).not.toContain("hidden");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "has a rule for the file that a linked settings file leads to",
+    async () => {
+      const target = join(testHomeDir, "target.json");
+      await writeFile(target, "{}");
+      await mkdir(join(testHomeDir, ".claude"));
+      await symlink(target, settingsPath);
+
+      expect(settingsDenyRules(testHomeDir)).toContain(
+        `Read(/${await realpath(target)})`,
+      );
+    },
+  );
 });

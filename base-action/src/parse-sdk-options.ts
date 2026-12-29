@@ -1,5 +1,6 @@
 import { parse as parseShellArgs } from "shell-quote";
 import { withoutProgramLookup } from "./program-lookup";
+import { withoutActionSecrets } from "./session-env";
 import type { ClaudeOptions } from "./run-claude";
 import type { Options as SdkOptions } from "@anthropic-ai/claude-agent-sdk";
 
@@ -296,22 +297,12 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
   }
 
   // Build custom environment
-  const env = withoutProgramLookup({ ...process.env });
+  const env = withoutActionSecrets(withoutProgramLookup({ ...process.env }));
   if (process.env.INPUT_ACTION_INPUTS_PRESENT) {
     env.GITHUB_ACTION_INPUTS = process.env.INPUT_ACTION_INPUTS_PRESENT;
   }
   // Set the entrypoint for Claude Code to identify this as the GitHub Action
   env.CLAUDE_CODE_ENTRYPOINT = "claude-code-github-action";
-
-  // Remove OIDC token request variables so Claude cannot mint new tokens.
-  // These are only needed by the action itself (via @actions/core.getIDToken()),
-  // not by the Claude session.
-  delete env.ACTIONS_ID_TOKEN_REQUEST_URL;
-  delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
-
-  // Remove ALL_INPUTS as it is only needed during initial setup to determine
-  // input presence (collectActionInputsPresence) and contains serialized workflow inputs.
-  delete env.ALL_INPUTS;
 
   // Build system prompt option - default to claude_code preset
   let systemPrompt: SdkOptions["systemPrompt"];
