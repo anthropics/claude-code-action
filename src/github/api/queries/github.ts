@@ -90,6 +90,7 @@ export const PR_QUERY = `
                 body
                 bodyHTML
                 path
+                startLine
                 line
                 diffHunk
                 author {

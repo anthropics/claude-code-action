@@ -27,6 +27,7 @@ export type GitHubComment = {
 
 export type GitHubReviewComment = GitHubComment & {
   path: string;
+  startLine?: number | null;
   line: number | null;
   diffHunk?: string | null;
 };
