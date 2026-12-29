@@ -40,9 +40,11 @@ export type Message = {
 export type Turn = {
   type: string;
   subtype?: string;
+  is_error?: boolean;
   message?: Message;
   tools?: any[];
   cost_usd?: number;
+  total_cost_usd?: number;
   duration_ms?: number;
   result?: string;
 };
@@ -409,12 +411,18 @@ export function formatGroupedContent(groupedContent: GroupedContent[]): string {
       }
       markdown += "---\n\n";
     } else if (itemType === "final_result") {
-      const data = item.data || {};
-      const cost = (data as any).total_cost_usd || (data as any).cost_usd || 0;
-      const duration = (data as any).duration_ms || 0;
-      const resultText = (data as any).result || "";
+      const data = item.data;
+      const cost = data?.total_cost_usd || data?.cost_usd || 0;
+      const duration = data?.duration_ms || 0;
+      const resultText = data?.result || "";
 
-      markdown += "## ✅ Final Result\n\n";
+      if (data?.subtype && data.subtype !== "success") {
+        markdown += `## ❌ Final Result\n\n**Failure:** \`${data.subtype}\`\n\n`;
+      } else if (data?.is_error) {
+        markdown += "## ❌ Final Result\n\nClaude reported an error.\n\n";
+      } else {
+        markdown += "## ✅ Final Result\n\n";
+      }
       if (resultText) {
         markdown += `${resultText}\n\n`;
       }
