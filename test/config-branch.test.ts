@@ -263,6 +263,89 @@ describe("in a shallow checkout of the default branch", () => {
   });
 });
 
+describe("setupBranch with SHA-256 repository", () => {
+  const saved = [
+    ["ALLOW_FORK_PRS", process.env.ALLOW_FORK_PRS],
+    ["HOME", process.env.HOME],
+    ["GIT_EXTERNAL_DIFF", process.env.GIT_EXTERNAL_DIFF],
+  ] as const;
+  let originalCwd: string;
+  let dir: string;
+
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+      { cwd, encoding: "utf8", stdio: "pipe" },
+    ).trim();
+
+  beforeEach(() => {
+    originalCwd = process.cwd();
+    dir = mkdtempSync(join("/tmp", "sha256-branch-"));
+  });
+
+  afterEach(() => {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    process.chdir(originalCwd);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("accepts 64-character SHA-256 headRefOid when checking out an open PR", async () => {
+    const source = join(dir, "source");
+    git(dir, "init", "--object-format=sha256", "-b", "trunk", source);
+    git(source, "config", "uploadpack.allowAnySHA1InWant", "true");
+    writeFileSync(join(source, "README.md"), "release");
+    git(source, "add", "README.md");
+    git(source, "commit", "-m", "release");
+    git(source, "branch", "release");
+    git(source, "checkout", "--detach", "release");
+    writeFileSync(join(source, "change.txt"), "sha256 change");
+    git(source, "add", "change.txt");
+    git(source, "commit", "-m", "sha256 change");
+    const head = git(source, "rev-parse", "HEAD");
+    expect(head).toMatch(/^[0-9a-f]{64}$/);
+    git(source, "update-ref", "refs/pull/1/head", head);
+    git(source, "checkout", "trunk");
+
+    const checkout = join(dir, "checkout");
+    git(dir, "init", "--object-format=sha256", checkout);
+    git(checkout, "remote", "add", "origin", `file://${source}`);
+    git(checkout, "fetch", "--depth=1", "origin", "trunk");
+    git(checkout, "checkout", "-B", "trunk", "origin/trunk");
+    process.chdir(checkout);
+    process.env.ALLOW_FORK_PRS = "true";
+    process.env.HOME = dir;
+    delete process.env.GIT_EXTERNAL_DIFF;
+
+    const result = await setupBranch(
+      {} as any,
+      {
+        contextData: {
+          state: "OPEN",
+          headRefName: "sha256-pr",
+          headRefOid: head,
+          baseRefName: "release",
+          isCrossRepository: true,
+          commits: { totalCount: 1 },
+        },
+      } as any,
+      mockPullRequestCommentContext,
+      undefined,
+      false,
+    );
+
+    expect(result).toEqual({
+      baseBranch: "release",
+      currentBranch: "pr-789",
+      isFork: true,
+    });
+    expect(git(".", "rev-parse", "HEAD")).toBe(head);
+  });
+});
+
 describe("in a shallow checkout whose history contains the config branch", () => {
   test.each([
     [false, 0],
