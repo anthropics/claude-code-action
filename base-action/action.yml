@@ -189,10 +189,10 @@ runs:
         fi
         # Passes these on through a pipe, so that they are not in the environment of a
         # process that runs for the whole session. Not on Windows, where Bun can't take a
-        # pipe from Bash.
+        # pipe from Bash. It starts with a line that is no variable.
         private_env=(ACTIONS_ID_TOKEN_REQUEST_TOKEN)
         if [ "$RUNNER_OS" != "Windows" ]; then
-          exec 3< <(for name in "${private_env[@]}"; do printf '%s=%s\0' "$name" "${!name}"; done)
+          exec 3< <(printf ']\n\0'; for name in "${private_env[@]}"; do printf '%s=%s\0' "$name" "${!name}"; done)
           unset "${private_env[@]}"
           export ACTION_PRIVATE_ENV_FD=3
         fi
