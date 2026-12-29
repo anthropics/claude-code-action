@@ -77,6 +77,16 @@ describe("postBufferedInlineComments", () => {
     expect(posted()).toEqual(["a.ts"]);
   });
 
+  test("redacts secrets", async () => {
+    delete process.env.ALL_INPUTS;
+    const body = "The key is sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890";
+    writeFileSync(bufferPath, JSON.stringify({ path: "a.ts", line: 1, body }));
+    await run();
+    expect(requests.at(-1)?.body.body).toBe(
+      "The key is [REDACTED_ANTHROPIC_KEY]",
+    );
+  });
+
   test("posts nothing on an issue", async () => {
     await run(false);
     expect(requests).toEqual([]);
