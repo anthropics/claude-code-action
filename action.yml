@@ -431,7 +431,7 @@ runs:
     - name: Re-prepend system bin dirs to PATH
       if: ${{ always() && inputs.allowed_non_write_users != '' && runner.os != 'Windows' }}
       continue-on-error: true
-      shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+      shell: /bin/bash --noprofile --norc -p -e -o pipefail {0}
       env:
         BASH_ENV: ""
         LD_PRELOAD: ""
