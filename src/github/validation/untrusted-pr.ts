@@ -219,5 +219,5 @@ export async function getUntrustedPrDisallowedTools(
     );
   }
 
-  return UNTRUSTED_PR_DISALLOWED_TOOLS;
+  return [...UNTRUSTED_PR_DISALLOWED_TOOLS];
 }
