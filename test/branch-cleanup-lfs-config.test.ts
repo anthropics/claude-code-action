@@ -81,7 +81,7 @@ async function cleanUp({
     {
       rest: {
         repos: {
-          getBranch: async () => ({ data: {} }),
+          getBranch: async () => ({ data: { commit: { sha } } }),
           compareCommitsWithBasehead: async () => ({
             data: { total_commits: 0 },
           }),
