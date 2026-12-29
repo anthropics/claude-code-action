@@ -126,7 +126,12 @@ export function formatReviewComments(
             imageUrlMap,
           );
 
-          let formatted = `  [Comment on ${comment.path}:${comment.line || "?"}]: ${body}`;
+          const { startLine, line } = comment;
+          const location =
+            startLine && line && startLine < line
+              ? `${startLine}-${line}`
+              : line || "?";
+          let formatted = `  [Comment on ${comment.path}:${location}]: ${body}`;
 
           // The diff hunk is the code the comment was left on. Without it the
           // comment arrives without the context it was written against.
