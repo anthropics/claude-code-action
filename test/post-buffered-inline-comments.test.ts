@@ -11,7 +11,12 @@ describe("postBufferedInlineComments", () => {
   let verdicts: boolean[];
   let dir: string;
   let bufferPath: string;
-  const names = ["ALL_INPUTS", "ANTHROPIC_API_KEY"];
+  const names = [
+    "ALL_INPUTS",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "INPUT_SETTINGS",
+  ];
   const savedEnv = names.map((name) => [name, process.env[name]] as const);
 
   beforeEach(() => {
@@ -20,6 +25,8 @@ describe("postBufferedInlineComments", () => {
     requests = [];
     verdicts = [true, false];
     process.env.ANTHROPIC_API_KEY = "key-from-environment";
+    delete process.env.ANTHROPIC_BASE_URL;
+    delete process.env.INPUT_SETTINGS;
     const answer = async (input: any, init: any) => {
       const url = String(input?.url ?? input);
       const headers = new Headers(init?.headers);
@@ -92,4 +99,42 @@ describe("postBufferedInlineComments", () => {
       expect(posted()).toEqual(["a.ts", "b.ts"]);
     },
   );
+
+  const settings = (url: string) =>
+    JSON.stringify({ env: { ANTHROPIC_BASE_URL: url } });
+
+  test.each([
+    ["ANTHROPIC_BASE_URL", "https://gateway.example.com"],
+    ["ANTHROPIC_BASE_URL", "https://api.anthropic.com.example.com"],
+    ["INPUT_SETTINGS", settings("https://gateway.example.com")],
+    ["INPUT_SETTINGS", "missing.json"],
+  ])("doesn't send the key with %s set to %s", async (name, value) => {
+    process.env.ALL_INPUTS = JSON.stringify({ anthropic_api_key: "key" });
+    process.env[name] = value;
+    await run();
+    expect(requests.filter(({ key }) => key)).toEqual([]);
+    expect(posted()).toEqual(["a.ts", "b.ts"]);
+  });
+
+  test("doesn't send it with a settings file that sets another URL", async () => {
+    process.env.ALL_INPUTS = JSON.stringify({ anthropic_api_key: "key" });
+    process.env.INPUT_SETTINGS = join(dir, "settings.json");
+    writeFileSync(
+      process.env.INPUT_SETTINGS,
+      settings("https://gateway.example.com"),
+    );
+    await run();
+    expect(requests.filter(({ key }) => key)).toEqual([]);
+  });
+
+  test.each([
+    ["ANTHROPIC_BASE_URL", "https://api.anthropic.com/"],
+    ["INPUT_SETTINGS", settings("https://api.anthropic.com")],
+    ["INPUT_SETTINGS", "{}"],
+  ])("classifies with %s set to %s", async (name, value) => {
+    process.env.ALL_INPUTS = JSON.stringify({ anthropic_api_key: "key" });
+    process.env[name] = value;
+    await run();
+    expect(posted()).toEqual(["a.ts"]);
+  });
 });
