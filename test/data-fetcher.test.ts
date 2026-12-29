@@ -940,6 +940,79 @@ describe("isBodySafeToUse", () => {
   });
 });
 
+describe("fetchGitHubData with more comments than fit in one page", () => {
+  // Pages a list the way GitHub does: oldest first, `first` from the start and
+  // `last` from the end.
+  const page = (query: string, field: string, nodes: unknown[]) => {
+    const [, end, size] = new RegExp(
+      `\\b${field}\\((first|last): (\\d+)\\)`,
+    ).exec(query)!;
+    return {
+      nodes:
+        end === "first"
+          ? nodes.slice(0, Number(size))
+          : nodes.slice(-Number(size)),
+    };
+  };
+  const at = (i: number) => new Date(Date.UTC(2024, 0, 1, 0, i)).toISOString();
+  const comments = Array.from({ length: 150 }, (_, i) => ({
+    id: `${i}`,
+    databaseId: `${i}`,
+    body: `Comment ${i}`,
+    author: { login: "user" },
+    createdAt: at(i),
+  }));
+  const reviews = comments.map(({ createdAt, ...review }) => ({
+    ...review,
+    state: "COMMENTED",
+    submittedAt: createdAt,
+    comments: { nodes: [] },
+  }));
+  const fetchData = (isPR: boolean) => {
+    const graphql = async (query: string) => {
+      if (query.includes("user(login")) return { user: { name: null } };
+      const entity = {
+        title: "Title",
+        body: "",
+        author: { login: "author" },
+        comments: page(query, "comments", comments),
+      };
+      return {
+        repository: isPR
+          ? {
+              pullRequest: {
+                ...entity,
+                files: { nodes: [] },
+                reviews: page(query, "reviews", reviews),
+              },
+            }
+          : { issue: entity },
+      };
+    };
+    return fetchGitHubData({
+      octokits: { graphql, rest: {} } as any,
+      repository: "test-owner/test-repo",
+      prNumber: "1",
+      isPR,
+      triggerTime: at(150),
+    });
+  };
+
+  it("keeps the newest comments on an issue", async () => {
+    const { comments } = await fetchData(false);
+    expect(comments).toHaveLength(100);
+    expect(comments.at(-1)?.body).toBe("Comment 149");
+  });
+
+  it("keeps the newest comments and reviews on a pull request", async () => {
+    const { comments, reviewData } = await fetchData(true);
+    expect(comments).toHaveLength(100);
+    expect(comments.at(-1)?.body).toBe("Comment 149");
+    expect(reviewData?.nodes).toHaveLength(100);
+    expect(reviewData?.nodes.at(-1)?.body).toBe("Comment 149");
+  });
+});
+
 describe("fetchGitHubData integration with time filtering", () => {
   it("should filter comments based on trigger time when provided", async () => {
     const mockOctokits = {

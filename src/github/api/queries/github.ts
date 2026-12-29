@@ -1,4 +1,7 @@
 // GraphQL queries for GitHub data
+//
+// Comments and reviews come oldest first, so `last` keeps the newest ones when there
+// are more than fit in one page.
 
 export const PR_QUERY = `
   query($owner: String!, $repo: String!, $number: Int!) {
@@ -53,7 +56,7 @@ export const PR_QUERY = `
             changeType
           }
         }
-        comments(first: 100) {
+        comments(last: 100) {
           nodes {
             id
             databaseId
@@ -69,7 +72,7 @@ export const PR_QUERY = `
             isMinimized
           }
         }
-        reviews(first: 100) {
+        reviews(last: 100) {
           nodes {
             id
             databaseId
@@ -129,7 +132,7 @@ export const ISSUE_QUERY = `
             name
           }
         }
-        comments(first: 100) {
+        comments(last: 100) {
           nodes {
             id
             databaseId
