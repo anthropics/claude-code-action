@@ -488,6 +488,43 @@ describe("git wrappers", () => {
       expect(remoteBranch(SESSION_BRANCH)).toBe(git("rev-parse", "HEAD"));
     });
 
+    test("pushes a commit made in a linked worktree", () => {
+      const scripts = join(dir, "scripts");
+      mkdirSync(scripts);
+      for (const name of ["git-push.sh", "git-env.sh"]) {
+        copyFileSync(join(SCRIPTS, name), join(scripts, name));
+      }
+      writeFileSync(join(scripts, ".push-branch"), SESSION_BRANCH);
+      writeFileSync(
+        join(scripts, ".git-repo"),
+        `${repo}/.git\n${repo}\n${testHome}\n`,
+      );
+      const worktree = join(dir, "worktree");
+      git("worktree", "add", "-q", "-b", "side", worktree);
+      const wt = (...args: string[]) => {
+        const result = spawnSync("git", args, {
+          cwd: worktree,
+          env: env(),
+          encoding: "utf8",
+        });
+        if (result.status !== 0) throw new Error(result.stderr);
+        return result.stdout.trim();
+      };
+      wt("commit", "-q", "--allow-empty", "-m", "in the worktree");
+
+      const result = spawnSync(
+        join(scripts, "git-push.sh"),
+        ["origin", "HEAD"],
+        { cwd: worktree, env: env(), encoding: "utf8" },
+      );
+
+      expect(result.status).toBe(0);
+      // Without this, git resolves HEAD in the session's own checkout, says
+      // "Everything up-to-date" and leaves the commit unpushed.
+      expect(remoteBranch(SESSION_BRANCH)).toBe(wt("rev-parse", "HEAD"));
+      expect(remoteBranch(SESSION_BRANCH)).not.toBe(git("rev-parse", "HEAD"));
+    });
+
     describe("Git LFS uploads", () => {
       const BEFORE = "[lfs]\n\turl = https://lfs.example.com\n";
       const CHANGED = "[lfs]\n\turl = https://other.example.com\n";

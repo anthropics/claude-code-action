@@ -41,7 +41,15 @@ if [[ -z "$BRANCH" ]]; then
 fi
 
 case "$2" in
-  HEAD) SOURCE="HEAD" ;;
+  # HEAD belongs to the repository the caller is in, which is a linked worktree of
+  # the session's repository when the session made one. The pinned --git-dir would
+  # resolve it in the session's own checkout instead, so git would find nothing to
+  # push and still report success. Resolve it here, and push that commit.
+  HEAD)
+    SOURCE="$(git -c core.fsmonitor=false rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+    # Where the caller is in no repository of its own, HEAD means the session's.
+    SOURCE="${SOURCE:-HEAD}"
+    ;;
   "$BRANCH") SOURCE="refs/heads/$BRANCH" ;;
   *)
     echo "Error: this session can only push to $BRANCH (got: $2)" >&2
