@@ -36,6 +36,8 @@ export const SENSITIVE_PATHS = [
   "CLAUDE.md",
   "CLAUDE.local.md",
   "AGENTS.md",
+  // Shared with other agents; .claude/skills can link into it and hooks can run from it.
+  ".agents",
   ".husky",
 ];
 
