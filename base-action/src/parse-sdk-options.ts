@@ -11,6 +11,8 @@ export type ParsedSdkOptions = {
   showFullOutput: boolean;
   hasJsonSchema: boolean;
   fallbackPermissionMode?: SdkOptions["permissionMode"];
+  /** Milliseconds after which `runClaudeWithSdk` aborts the SDK session, or undefined for no internal bound (`timeout_minutes` input unset). */
+  timeoutMs?: number;
 };
 
 // Flags that should accumulate multiple values instead of overwriting
@@ -367,6 +369,16 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
   // Remove setting-sources from extraArgs to avoid passing it twice
   delete extraArgs["setting-sources"];
 
+  const trimmedTimeoutMinutes = options.timeoutMinutes?.trim();
+  const parsedTimeoutMinutes =
+    trimmedTimeoutMinutes && /^\d+$/.test(trimmedTimeoutMinutes)
+      ? Number.parseInt(trimmedTimeoutMinutes, 10)
+      : undefined;
+  const timeoutMs =
+    parsedTimeoutMinutes !== undefined && parsedTimeoutMinutes > 0
+      ? parsedTimeoutMinutes * 60_000
+      : undefined;
+
   return {
     sdkOptions,
     showFullOutput,
@@ -376,5 +388,6 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
     ...(lastPermissionMode(extraArgs) === "auto" && {
       fallbackPermissionMode: options.fallbackPermissionMode,
     }),
+    timeoutMs,
   };
 }
