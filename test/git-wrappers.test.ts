@@ -488,41 +488,88 @@ describe("git wrappers", () => {
       expect(remoteBranch(SESSION_BRANCH)).toBe(git("rev-parse", "HEAD"));
     });
 
-    test("pushes a commit made in a linked worktree", () => {
-      const scripts = join(dir, "scripts");
-      mkdirSync(scripts);
-      for (const name of ["git-push.sh", "git-env.sh"]) {
-        copyFileSync(join(SCRIPTS, name), join(scripts, name));
-      }
-      writeFileSync(join(scripts, ".push-branch"), SESSION_BRANCH);
-      writeFileSync(
-        join(scripts, ".git-repo"),
-        `${repo}/.git\n${repo}\n${testHome}\n`,
-      );
-      const worktree = join(dir, "worktree");
-      git("worktree", "add", "-q", "-b", "side", worktree);
-      const wt = (...args: string[]) => {
-        const result = spawnSync("git", args, {
-          cwd: worktree,
+    describe("with the session's repository pinned", () => {
+      // The wrappers the action installs, with the session's repository recorded.
+      const pinnedScripts = (...names: string[]) => {
+        const scripts = join(dir, "scripts");
+        mkdirSync(scripts);
+        for (const name of ["git-push.sh", "git-env.sh", ...names]) {
+          copyFileSync(join(SCRIPTS, name), join(scripts, name));
+        }
+        writeFileSync(join(scripts, ".push-branch"), SESSION_BRANCH);
+        writeFileSync(
+          join(scripts, ".git-repo"),
+          `${repo}/.git\n${repo}\n${testHome}\n`,
+        );
+        return scripts;
+      };
+      const pushFrom = (scripts: string, cwd: string) =>
+        spawnSync(join(scripts, "git-push.sh"), ["origin", "HEAD"], {
+          cwd,
           env: env(),
           encoding: "utf8",
         });
-        if (result.status !== 0) throw new Error(result.stderr);
-        return result.stdout.trim();
-      };
-      wt("commit", "-q", "--allow-empty", "-m", "in the worktree");
+      const inDir =
+        (cwd: string) =>
+        (...args: string[]) => {
+          const result = spawnSync("git", args, {
+            cwd,
+            env: env(),
+            encoding: "utf8",
+          });
+          if (result.status !== 0) throw new Error(result.stderr);
+          return result.stdout.trim();
+        };
 
-      const result = spawnSync(
-        join(scripts, "git-push.sh"),
-        ["origin", "HEAD"],
-        { cwd: worktree, env: env(), encoding: "utf8" },
-      );
+      test("pushes a commit made in a linked worktree", () => {
+        const scripts = pinnedScripts();
+        const worktree = join(dir, "worktree");
+        git("worktree", "add", "-q", "-b", "side", worktree);
+        const wt = inDir(worktree);
+        wt("commit", "-q", "--allow-empty", "-m", "in the worktree");
 
-      expect(result.status).toBe(0);
-      // Without this, git resolves HEAD in the session's own checkout, says
-      // "Everything up-to-date" and leaves the commit unpushed.
-      expect(remoteBranch(SESSION_BRANCH)).toBe(wt("rev-parse", "HEAD"));
-      expect(remoteBranch(SESSION_BRANCH)).not.toBe(git("rev-parse", "HEAD"));
+        const result = pushFrom(scripts, worktree);
+
+        expect(result.status).toBe(0);
+        // Without this, git resolves HEAD in the session's own checkout, says
+        // "Everything up-to-date" and leaves the commit unpushed.
+        expect(remoteBranch(SESSION_BRANCH)).toBe(wt("rev-parse", "HEAD"));
+        expect(remoteBranch(SESSION_BRANCH)).not.toBe(git("rev-parse", "HEAD"));
+      });
+
+      test("pushes what the commit wrapper committed, from a worktree", () => {
+        const scripts = pinnedScripts("git-commit.sh");
+        const worktree = join(dir, "worktree");
+        git("worktree", "add", "-q", "-b", "side", worktree);
+        // The commit wrapper works on the session's checkout wherever it is run.
+        expect(
+          spawnSync(
+            join(scripts, "git-commit.sh"),
+            ["--allow-empty", "-m", "from the wrapper"],
+            { cwd: worktree, env: env(), encoding: "utf8" },
+          ).status,
+        ).toBe(0);
+
+        const result = pushFrom(scripts, worktree);
+
+        expect(result.status).toBe(0);
+        expect(remoteBranch(SESSION_BRANCH)).toBe(git("rev-parse", "HEAD"));
+      });
+
+      test("pushes the session's commit from another repository", () => {
+        const scripts = pinnedScripts();
+        git("commit", "-q", "--allow-empty", "-m", "in the session");
+        const other = join(dir, "other");
+        mkdirSync(other);
+        const its = inDir(other);
+        its("init", "-q", "-b", "main");
+        its("commit", "-q", "--allow-empty", "-m", "unrelated");
+
+        const result = pushFrom(scripts, other);
+
+        expect(result.status).toBe(0);
+        expect(remoteBranch(SESSION_BRANCH)).toBe(git("rev-parse", "HEAD"));
+      });
     });
 
     describe("Git LFS uploads", () => {

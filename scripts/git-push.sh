@@ -41,14 +41,27 @@ if [[ -z "$BRANCH" ]]; then
 fi
 
 case "$2" in
-  # HEAD belongs to the repository the caller is in, which is a linked worktree of
-  # the session's repository when the session made one. The pinned --git-dir would
-  # resolve it in the session's own checkout instead, so git would find nothing to
-  # push and still report success. Resolve it here, and push that commit.
+  # HEAD means the session's repository, which the pinned --git-dir resolves. In a
+  # linked worktree of that same repository the session's own checkout is behind,
+  # so git would find nothing to send, print "Everything up-to-date" and exit 0
+  # while the commit stayed on the runner. Push the worktree's commit instead, but
+  # only where it is the session's work carried forward: the caller has to be in
+  # the same repository, and its HEAD has to hold everything the session's does.
+  # A submodule, a second clone or a checkout that has moved apart keeps HEAD, so
+  # the wrappers still work on the repository the action checked out.
   HEAD)
-    SOURCE="$(git -c core.fsmonitor=false rev-parse --verify --quiet HEAD 2>/dev/null || true)"
-    # Where the caller is in no repository of its own, HEAD means the session's.
-    SOURCE="${SOURCE:-HEAD}"
+    SOURCE="HEAD"
+    caller_git="$(git -c core.fsmonitor=false rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    session_git="$(git "${git_args[@]}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    if [[ -n "$caller_git" && "$caller_git" == "$session_git" ]]; then
+      caller_head="$(git -c core.fsmonitor=false rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+      session_head="$(git "${git_args[@]}" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+      if [[ -n "$caller_head" ]] &&
+        { [[ -z "$session_head" ]] ||
+          git "${git_args[@]}" merge-base --is-ancestor "$session_head" "$caller_head"; }; then
+        SOURCE="$caller_head"
+      fi
+    fi
     ;;
   "$BRANCH") SOURCE="refs/heads/$BRANCH" ;;
   *)
