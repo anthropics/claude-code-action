@@ -41,7 +41,8 @@ if [[ -z "$BRANCH" ]]; then
 fi
 
 case "$2" in
-  HEAD) SOURCE="HEAD" ;;
+  # git_args pins the session repo, so HEAD must be read from the caller's worktree.
+  HEAD) SOURCE="$(git -c core.fsmonitor=false -c safe.bareRepository=explicit rev-parse --verify HEAD)" ;;
   "$BRANCH") SOURCE="refs/heads/$BRANCH" ;;
   *)
     echo "Error: this session can only push to $BRANCH (got: $2)" >&2

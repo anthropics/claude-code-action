@@ -488,6 +488,34 @@ describe("git wrappers", () => {
       expect(remoteBranch(SESSION_BRANCH)).toBe(git("rev-parse", "HEAD"));
     });
 
+    test("HEAD is the worktree's HEAD when the session repo is pinned", () => {
+      const scripts = join(dir, "scripts");
+      mkdirSync(scripts);
+      for (const name of ["git-push.sh", "git-env.sh"]) {
+        copyFileSync(join(SCRIPTS, name), join(scripts, name));
+      }
+      writeFileSync(join(scripts, ".push-branch"), SESSION_BRANCH);
+      writeFileSync(
+        join(scripts, ".git-repo"),
+        `${repo}/.git\n${repo}\n${dir}\n`,
+      );
+      const worktree = join(dir, "worktree");
+      git("worktree", "add", "-q", "-b", "verify", worktree);
+      git("-C", worktree, "commit", "-q", "--allow-empty", "-m", "worktree");
+      const head = git("-C", worktree, "rev-parse", "HEAD");
+      const result = spawnSync(
+        join(scripts, "git-push.sh"),
+        ["origin", "HEAD"],
+        {
+          cwd: worktree,
+          env: env(),
+          encoding: "utf8",
+        },
+      );
+      expect(result.status).toBe(0);
+      expect(remoteBranch(SESSION_BRANCH)).toBe(head);
+    });
+
     describe("Git LFS uploads", () => {
       const BEFORE = "[lfs]\n\turl = https://lfs.example.com\n";
       const CHANGED = "[lfs]\n\turl = https://other.example.com\n";
