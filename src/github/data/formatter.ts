@@ -126,7 +126,10 @@ export function formatReviewComments(
             imageUrlMap,
           );
 
-          let formatted = `  [Comment on ${comment.path}:${comment.line || "?"}]: ${body}`;
+          let formatted =
+            comment.subjectType === "FILE"
+              ? `  [File comment on ${comment.path}]: ${body}`
+              : `  [Comment on ${comment.path}:${comment.line || "?"}]: ${body}`;
 
           // The diff hunk is the code the comment was left on. Without it the
           // comment arrives without the context it was written against.

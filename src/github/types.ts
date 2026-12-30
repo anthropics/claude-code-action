@@ -28,6 +28,7 @@ export type GitHubComment = {
 export type GitHubReviewComment = GitHubComment & {
   path: string;
   line: number | null;
+  subjectType?: "FILE" | "LINE";
   diffHunk?: string | null;
 };
 
