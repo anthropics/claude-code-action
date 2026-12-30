@@ -313,6 +313,52 @@ describe("parseSdkOptions", () => {
     }
   });
 
+  describe("reviewScope", () => {
+    const parse = (options: ClaudeOptions) =>
+      parseSdkOptions({ ...options, reviewScope: "Scope." }).sdkOptions;
+    const preset = { type: "preset" as const, preset: "claude_code" as const };
+
+    test("is appended to the system prompt", () => {
+      const { systemPrompt, extraArgs } = parse({ claudeArgs: "--debug" });
+
+      expect(systemPrompt).toEqual({ ...preset, append: "Scope." });
+      expect(extraArgs).toEqual({ debug: null });
+    });
+
+    test("follows appendSystemPrompt", () => {
+      const { systemPrompt } = parse({ appendSystemPrompt: "Be brief." });
+
+      expect(systemPrompt).toEqual({
+        ...preset,
+        append: "Be brief.\n\nScope.",
+      });
+    });
+
+    test.each([
+      "--append-system-prompt 'Be brief.'",
+      "--append-system-prompt='Be brief.'",
+    ])("keeps the text of %s", (claudeArgs) => {
+      const { systemPrompt, extraArgs } = parse({ claudeArgs });
+
+      expect(systemPrompt).toEqual(preset);
+      expect(extraArgs).toEqual({
+        "append-system-prompt": "Be brief.\n\nScope.",
+      });
+    });
+
+    test("keeps --append-system-prompt-file", () => {
+      const { systemPrompt, extraArgs } = parse({
+        claudeArgs: "--append-system-prompt-file prompt.md",
+      });
+
+      expect(systemPrompt).toEqual(preset);
+      expect(extraArgs).toEqual({
+        "append-system-prompt-file": "prompt.md",
+        "append-system-prompt": "Scope.",
+      });
+    });
+  });
+
   describe("mcp-config merging", () => {
     test("should pass through single mcp-config in extraArgs", () => {
       const options: ClaudeOptions = {

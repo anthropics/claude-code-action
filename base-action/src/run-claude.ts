@@ -14,6 +14,8 @@ export type ClaudeOptions = {
   mcpConfig?: string;
   systemPrompt?: string;
   appendSystemPrompt?: string;
+  /** What a review may report on. Added after any other text for the system prompt. */
+  reviewScope?: string;
   fallbackModel?: string;
   showFullOutput?: string;
   /** Mode to switch to when auto mode was asked for but isn't available. */

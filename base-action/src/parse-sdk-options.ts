@@ -204,6 +204,32 @@ function lastPermissionMode(
 }
 
 /**
+ * Adds text to --append-system-prompt when claudeArgs has that flag or
+ * --append-system-prompt-file, and returns whether it did. The CLI uses both flags
+ * together, but the SDK's append option would replace the text of either one.
+ */
+function addToAppendFlag(
+  extraArgs: Record<string, string | null>,
+  text: string,
+): boolean {
+  let found = false;
+  let given: string | null = null;
+  for (const [key, value] of Object.entries(extraArgs)) {
+    // `--append-system-prompt=x` is kept under its own key, with the text in the key's name
+    const [name, inlineValue] = key.split(/=(.*)/s);
+    if (name === "append-system-prompt-file") found = true;
+    if (name !== "append-system-prompt") continue;
+    found = true;
+    given = inlineValue ?? value;
+    delete extraArgs[key];
+  }
+  if (found) {
+    extraArgs["append-system-prompt"] = given ? `${given}\n\n${text}` : text;
+  }
+  return found;
+}
+
+/**
  * Parse ClaudeOptions into SDK-compatible options
  * Uses extraArgs for CLI pass-through instead of duplicating option parsing
  */
@@ -313,15 +339,24 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
   // input presence (collectActionInputsPresence) and contains serialized workflow inputs.
   delete env.ALL_INPUTS;
 
+  let { appendSystemPrompt } = options;
+  if (options.reviewScope) {
+    if (appendSystemPrompt) {
+      appendSystemPrompt += `\n\n${options.reviewScope}`;
+    } else if (!addToAppendFlag(extraArgs, options.reviewScope)) {
+      appendSystemPrompt = options.reviewScope;
+    }
+  }
+
   // Build system prompt option - default to claude_code preset
   let systemPrompt: SdkOptions["systemPrompt"];
   if (options.systemPrompt) {
     systemPrompt = options.systemPrompt;
-  } else if (options.appendSystemPrompt) {
+  } else if (appendSystemPrompt) {
     systemPrompt = {
       type: "preset",
       preset: "claude_code",
-      append: options.appendSystemPrompt,
+      append: appendSystemPrompt,
     };
   } else {
     // Default to claude_code preset when no custom prompt is specified
