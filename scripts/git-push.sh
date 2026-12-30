@@ -40,8 +40,53 @@ if [[ -z "$BRANCH" ]]; then
   exit 1
 fi
 
+# True when the commits the caller's HEAD adds on its own line of development are
+# only this session's. A worktree checked out of another branch that sits on top of
+# this session's branch, such as a stacked pull request, would otherwise carry that
+# branch's commits onto this session's branch, which pushing the session's own HEAD
+# never did. Commits merged in from elsewhere are off the first-parent chain, so a
+# worktree that merged the base branch still counts as the session's own work, and
+# the session's own remote branch is left out because work pushed there is its own.
+# Where the checkout has no remote-tracking branches there is nothing to tell apart.
+carries_only_own_work() {
+  local session_head="$1" caller_head="$2" ref total unique
+  local -a others=()
+  [[ -z "$session_head" ]] && return 0
+  while IFS= read -r ref; do
+    [[ "$ref" == "refs/remotes/origin/$BRANCH" ]] && continue
+    others+=("$ref")
+  done < <(git "${git_args[@]}" for-each-ref --format='%(refname)' refs/remotes 2>/dev/null || true)
+  ((${#others[@]} == 0)) && return 0
+  total="$(git "${git_args[@]}" rev-list --count --first-parent "$session_head..$caller_head" 2>/dev/null || true)"
+  unique="$(git "${git_args[@]}" rev-list --count --first-parent "$session_head..$caller_head" --not "${others[@]}" 2>/dev/null || true)"
+  [[ -n "$total" && "$total" == "$unique" ]]
+}
+
 case "$2" in
-  HEAD) SOURCE="HEAD" ;;
+  # HEAD means the session's repository, which the pinned --git-dir resolves. In a
+  # linked worktree of that same repository the session's own checkout is behind,
+  # so git would find nothing to send, print "Everything up-to-date" and exit 0
+  # while the commit stayed on the runner. Push the worktree's commit instead, but
+  # only where it is the session's work carried forward: the caller has to be in
+  # the same repository, its HEAD has to hold everything the session's does, and
+  # the commits that adds must be the session's own rather than another branch's.
+  # A submodule, a second clone or a checkout that has moved apart keeps HEAD, so
+  # the wrappers still work on the repository the action checked out.
+  HEAD)
+    SOURCE="HEAD"
+    caller_git="$(git -c core.fsmonitor=false rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    session_git="$(git "${git_args[@]}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    if [[ -n "$caller_git" && "$caller_git" == "$session_git" ]]; then
+      caller_head="$(git -c core.fsmonitor=false rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+      session_head="$(git "${git_args[@]}" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+      if [[ -n "$caller_head" ]] &&
+        { [[ -z "$session_head" ]] ||
+          git "${git_args[@]}" merge-base --is-ancestor "$session_head" "$caller_head"; } &&
+        carries_only_own_work "$session_head" "$caller_head"; then
+        SOURCE="$caller_head"
+      fi
+    fi
+    ;;
   "$BRANCH") SOURCE="refs/heads/$BRANCH" ;;
   *)
     echo "Error: this session can only push to $BRANCH (got: $2)" >&2
