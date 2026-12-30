@@ -2095,3 +2095,7 @@ test("the queries ask for GitHub's rendering of every body", () => {
   // The issue and its comments.
   expect(ISSUE_QUERY.match(/\bbodyHTML\b/g)).toHaveLength(2);
 });
+
+test("the PR query distinguishes file comments from line comments", () => {
+  expect(PR_QUERY).toMatch(/\bsubjectType\b/);
+});

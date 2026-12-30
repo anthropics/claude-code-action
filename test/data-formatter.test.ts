@@ -559,6 +559,17 @@ describe("formatReviewComments", () => {
                 path: "src/utils.ts",
                 line: null,
               },
+              {
+                id: "file-comment",
+                databaseId: "200003",
+                body: "Move this file to the shared package",
+                bodyHTML: rendered("Move this file to the shared package"),
+                author: { login: "reviewer1" },
+                createdAt: "2023-01-01T00:00:00Z",
+                path: "src/shared.ts",
+                subjectType: "FILE" as const,
+                line: null,
+              },
             ],
           },
         },
@@ -567,7 +578,7 @@ describe("formatReviewComments", () => {
 
     const result = formatReviewComments(reviewData);
     expect(result).toBe(
-      `[Review by reviewer1 at 2023-01-01T00:00:00Z]: APPROVED\nThis is a great PR! LGTM.\n  [Comment on src/index.ts:42]: Nice implementation\n  [Comment on src/utils.ts:?]: Consider adding error handling`,
+      `[Review by reviewer1 at 2023-01-01T00:00:00Z]: APPROVED\nThis is a great PR! LGTM.\n  [Comment on src/index.ts:42]: Nice implementation\n  [Comment on src/utils.ts:?]: Consider adding error handling\n  [File comment on src/shared.ts]: Move this file to the shared package`,
     );
   });
 
