@@ -356,3 +356,13 @@ describe("branch template utilities", () => {
     });
   });
 });
+
+it("preserves dollar signs in the configured branch prefix", () => {
+  const name = generateBranchName(
+    "{{prefix}}issue-{{entityNumber}}",
+    "team$$/",
+    "issue",
+    42,
+  );
+  expect(name).toBe("team$$/issue-42");
+});

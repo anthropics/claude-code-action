@@ -66,7 +66,7 @@ export function applyBranchTemplate(
   Object.entries(variables).forEach(([key, value]) => {
     const placeholder = `{{${key}}}`;
     const replacement = value ? String(value) : "";
-    result = result.replaceAll(placeholder, replacement);
+    result = result.replaceAll(placeholder, () => replacement);
   });
 
   return result;
