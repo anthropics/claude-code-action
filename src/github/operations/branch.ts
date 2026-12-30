@@ -7,7 +7,10 @@
  */
 
 import { $ } from "bun";
-import { execFileSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import type { ParsedGitHubContext } from "../context";
 import { isPullRequestEvent } from "../context";
 import { retryWithBackoff } from "../../utils/retry";
@@ -16,6 +19,8 @@ import type { Octokits } from "../api/client";
 import type { FetchDataResult } from "../data/fetcher";
 import { generateBranchName } from "../../utils/branch-template";
 import { fetchDepthArgs } from "./fetch-depth";
+import { refuseGitProgramsInCheckout } from "./git-programs";
+import { forksAllowed } from "../validation/fork-pr";
 
 /**
  * Extracts the first label from GitHub data, or returns undefined if no labels exist
@@ -136,29 +141,52 @@ export function validateBranchName(branchName: string): void {
 }
 
 /**
- * Executes a git command safely using execFileSync to avoid shell interpolation.
+ * Executes a git command safely using spawnSync to avoid shell interpolation.
  *
- * Security: execFileSync passes arguments directly to the git binary without
+ * Security: spawnSync passes arguments directly to the git binary without
  * invoking a shell, preventing command injection attacks where malicious input
  * could be interpreted as shell commands (e.g., branch names containing `;`, `|`, `&&`).
+ * Git's output can hold commit subjects and file names, so it's logged through console.
  *
  * @param args - Git command arguments (e.g., ["checkout", "branch-name"])
  */
-function execGit(args: string[]): void {
-  execFileSync("git", args, { stdio: "inherit", env: process.env });
+export function execGit(
+  args: string[],
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  // Not a pipe, which a process that a hook leaves running would keep open
+  const dir = mkdtempSync(join(tmpdir(), "claude-git-"));
+  const path = join(dir, "output");
+  const fd = openSync(path, "wx");
+  try {
+    const { error, status } = spawnSync("git", args, {
+      stdio: ["inherit", fd, fd],
+      env,
+    });
+    const output = readFileSync(path, "utf8").trim();
+    if (output) console.log(output);
+    if (error) throw error;
+    if (status !== 0) throw new Error(`Command failed: git ${args.join(" ")}`);
+  } finally {
+    closeSync(fd);
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 export type BranchInfo = {
   baseBranch: string;
   claudeBranch?: string;
   currentBranch: string;
+  /** Set when the head of an open pull request was checked out. */
+  isFork?: boolean;
 };
 
 export async function setupBranch(
   octokits: Octokits,
   githubData: FetchDataResult,
   context: ParsedGitHubContext,
-  triggerTime?: string,
+  triggerTime: string | undefined,
+  isUntrustedPr: boolean,
 ): Promise<BranchInfo> {
   const { owner, repo } = context.repository;
   const entityNumber = context.entityNumber;
@@ -176,6 +204,11 @@ export async function setupBranch(
       );
       // Fall through to create a new branch like we do for issues
     } else {
+      // run.ts has skipped these already.
+      if (prData.isCrossRepository && !forksAllowed()) {
+        throw new Error(`PR #${entityNumber} is from a fork`);
+      }
+
       // Handle open PR: Checkout the PR branch
       console.log("This is an open PR, checking out PR branch...");
 
@@ -234,12 +267,20 @@ export async function setupBranch(
         }
       }
 
+      if (isUntrustedPr) refuseGitProgramsInCheckout();
+
       const localBranch = prData.isCrossRepository
         ? `pr-${entityNumber}`
         : branchName;
       console.log(`PR #${entityNumber}: pinning ${localBranch} to ${headSha}`);
       execGit(["fetch", "origin", ...depthArgs, headSha]);
-      execGit(["checkout", "-B", localBranch, headSha, "--"]);
+      execGit(
+        ["checkout", "-B", localBranch, headSha, "--"],
+        // Files that Git LFS would download stay as pointer files.
+        isUntrustedPr
+          ? { ...process.env, GIT_LFS_SKIP_SMUDGE: "1" }
+          : process.env,
+      );
 
       const checkedOut = execFileSync("git", ["rev-parse", "HEAD"], {
         encoding: "utf8",
@@ -259,6 +300,7 @@ export async function setupBranch(
       return {
         baseBranch,
         currentBranch: localBranch,
+        isFork: prData.isCrossRepository,
       };
     }
   }

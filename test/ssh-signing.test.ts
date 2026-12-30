@@ -10,7 +10,8 @@ import {
 } from "bun:test";
 import { mkdir, writeFile, rm, readFile, stat } from "fs/promises";
 import { join } from "path";
-import { tmpdir } from "os";
+import { homedir, tmpdir } from "os";
+import { signingKeyDenyRules } from "../src/github/operations/git-config";
 
 describe("SSH Signing", () => {
   // Use a temp directory for tests
@@ -287,5 +288,13 @@ describe("Context parsing", () => {
       const result = env || "";
       expect(result).toBe(expected);
     }
+  });
+});
+
+describe("signingKeyDenyRules", () => {
+  test("keeps file tools from reading the key", () => {
+    expect(signingKeyDenyRules()).toContain(
+      `Read(/${join(homedir(), ".ssh")}/claude_signing_key)`,
+    );
   });
 });

@@ -7,7 +7,8 @@
 
 import { $ } from "bun";
 import { mkdir, writeFile, rm } from "fs/promises";
-import { join } from "path";
+import { basename, dirname, join } from "path";
+import { denyReadRules } from "../../../base-action/src/rule-path";
 import { homedir } from "os";
 import type { GitHubContext } from "../context";
 import { GITHUB_SERVER_URL } from "../api/config";
@@ -181,7 +182,7 @@ export async function setupSshSigning(sshSigningKey: string): Promise<void> {
 
   // Write the signing key atomically with secure permissions (600)
   await writeFile(SSH_SIGNING_KEY_PATH, normalizedKey, { mode: 0o600 });
-  console.log(`✓ SSH signing key written to ${SSH_SIGNING_KEY_PATH}`);
+  console.log("✓ SSH signing key written");
 
   // Configure git to use SSH signing
   await $`git config gpg.format ssh`;
@@ -189,6 +190,17 @@ export async function setupSshSigning(sshSigningKey: string): Promise<void> {
   await $`git config commit.gpgsign true`;
 
   console.log("✓ Git configured to use SSH signing for commits");
+}
+
+/**
+ * Rules that keep Claude's file tools from reading the signing key. Git still can. They
+ * apply to every run, as a run that was killed can leave its key behind.
+ */
+export function signingKeyDenyRules(): string[] {
+  return denyReadRules(
+    dirname(SSH_SIGNING_KEY_PATH),
+    basename(SSH_SIGNING_KEY_PATH),
+  );
 }
 
 /**

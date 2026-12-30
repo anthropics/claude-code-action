@@ -80,28 +80,30 @@ export const UNTRUSTED_PR_DISALLOWED_TOOLS = [
 const SKIPS_PERMISSION_CHECKS =
   /--(allow-)?dangerously-skip-permissions|--permission-mode[=\s]+["']?bypassPermissions/;
 
-function getPrAuthor(context: ParsedGitHubContext): string | undefined {
+export function getPrAuthor(
+  context: ParsedGitHubContext,
+): { login: string; type?: string } | undefined {
   const { payload } = context;
   if ("pull_request" in payload) {
-    return payload.pull_request.user?.login;
+    return payload.pull_request.user ?? undefined;
   }
   // On issue_comment events a pull request arrives as an issue, whose user is
   // the pull request's author.
   if ("issue" in payload) {
-    return payload.issue.user?.login;
+    return payload.issue.user ?? undefined;
   }
   return undefined;
 }
 
-type LookupError = Error & { retryable: boolean };
+export type LookupError = Error & { retryable: boolean };
 
 /**
  * Reduces a failed API call to its HTTP status, so that nothing else from the
- * error can reach the workflow log, and decides whether to try again. A 404 (not
- * a user account) or a plain 403 won't change, but GitHub also uses 403 for rate
- * limits. Whatever the outcome, a failed lookup counts as untrusted.
+ * error can reach the workflow log, and decides whether to try again. A 404 or a
+ * plain 403 won't change, but GitHub also uses 403 for rate
+ * limits.
  */
-function toLookupError(error: unknown): LookupError {
+export function toLookupError(error: unknown): LookupError {
   const { status, response } = error as {
     status?: number;
     response?: { headers?: Record<string, string | number | undefined> };
@@ -130,7 +132,7 @@ async function isPrAuthorTrusted(
   octokit: Octokit,
   context: ParsedGitHubContext,
 ): Promise<boolean> {
-  const author = getPrAuthor(context);
+  const author = getPrAuthor(context)?.login;
   if (!author || author.endsWith("[bot]")) {
     return false;
   }

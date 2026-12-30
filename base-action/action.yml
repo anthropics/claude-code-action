@@ -132,8 +132,10 @@ runs:
       run: |
         echo "Using custom Bun executable: $PATH_TO_BUN_EXECUTABLE"
         # Add the directory containing the custom executable to PATH
-        BUN_DIR=$(dirname "$PATH_TO_BUN_EXECUTABLE")
-        echo "$BUN_DIR" >> "$GITHUB_PATH"
+        # A bare name is found on PATH already, and its directory would be the checkout.
+        case "$PATH_TO_BUN_EXECUTABLE" in
+          */* | *\\*) dirname "$PATH_TO_BUN_EXECUTABLE" >> "$GITHUB_PATH" ;;
+        esac
 
     - name: Install Dependencies
       shell: bash
@@ -147,7 +149,7 @@ runs:
         PATH_TO_CLAUDE_CODE_EXECUTABLE: ${{ inputs.path_to_claude_code_executable }}
       run: |
         if [ -z "$PATH_TO_CLAUDE_CODE_EXECUTABLE" ]; then
-          CLAUDE_CODE_VERSION="2.1.323"
+          CLAUDE_CODE_VERSION="2.1.358"
           echo "Installing Claude Code v${CLAUDE_CODE_VERSION}..."
           for attempt in 1 2 3; do
             echo "Installation attempt $attempt..."
@@ -170,8 +172,10 @@ runs:
         else
           echo "Using custom Claude Code executable: $PATH_TO_CLAUDE_CODE_EXECUTABLE"
           # Add the directory containing the custom executable to PATH
-          CLAUDE_DIR=$(dirname "$PATH_TO_CLAUDE_CODE_EXECUTABLE")
-          echo "$CLAUDE_DIR" >> "$GITHUB_PATH"
+          # A bare name is found on PATH already, and its directory would be the checkout.
+          case "$PATH_TO_CLAUDE_CODE_EXECUTABLE" in
+            */* | *\\*) dirname "$PATH_TO_CLAUDE_CODE_EXECUTABLE" >> "$GITHUB_PATH" ;;
+          esac
         fi
 
     - name: Run Claude Code Action
@@ -183,8 +187,24 @@ runs:
           echo "Changing directory to CLAUDE_WORKING_DIR: $CLAUDE_WORKING_DIR"
           cd "$CLAUDE_WORKING_DIR"
         fi
-        bun run ${GITHUB_ACTION_PATH}/src/index.ts
+        # Passes these on through a pipe, so that they are not in the environment of a
+        # process that runs for the whole session. Not on Windows, where Bun can't take a
+        # pipe from Bash.
+        private_env=(ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+        if [ "$RUNNER_OS" != "Windows" ]; then
+          exec 3< <(for name in "${private_env[@]}"; do printf '%s=%s\0' "$name" "${!name}"; done)
+          unset "${private_env[@]}"
+          export ACTION_PRIVATE_ENV_FD=3
+        fi
+        # Bash reads this script as it runs, so exec also keeps it from running what a
+        # session adds. When the run is cancelled, the runner signals only this step's
+        # own process, and Bun has to get that signal to stop the session.
+        exec bun run ${GITHUB_ACTION_PATH}/src/index.ts
       env:
+        # Turns off Bun's cache of transpiled files, which is outside the action's
+        # directory
+        BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0"
+
         # Model configuration
         CLAUDE_CODE_ACTION: "1"
         INPUT_PROMPT: ${{ inputs.prompt }}
