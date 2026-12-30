@@ -570,6 +570,26 @@ describe("git wrappers", () => {
         expect(result.status).toBe(0);
         expect(remoteBranch(SESSION_BRANCH)).toBe(git("rev-parse", "HEAD"));
       });
+
+      test("leaves another branch's commits off the session's branch", () => {
+        const scripts = pinnedScripts();
+        // Another pull request's branch, sitting on top of this session's.
+        git("checkout", "-q", "-b", "stacked");
+        git("commit", "-q", "--allow-empty", "-m", "another branch's work");
+        git("push", "-q", "origin", "stacked");
+        git("checkout", "-q", SESSION_BRANCH);
+        const worktree = join(dir, "worktree");
+        git("worktree", "add", "-q", worktree, "stacked");
+        const wt = inDir(worktree);
+
+        const result = pushFrom(scripts, worktree);
+
+        expect(result.status).toBe(0);
+        // The session's own commit goes, as it did before worktrees were read.
+        expect(remoteBranch(SESSION_BRANCH)).toBe(git("rev-parse", "HEAD"));
+        // That branch's commits would otherwise join this session's pull request.
+        expect(remoteBranch(SESSION_BRANCH)).not.toBe(wt("rev-parse", "HEAD"));
+      });
     });
 
     describe("Git LFS uploads", () => {
