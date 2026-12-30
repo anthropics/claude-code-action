@@ -164,11 +164,16 @@ server.tool(
         run_id,
       });
 
-      const processedJobs = jobs.map((job: any) => {
-        // Extract failed steps
-        const failedSteps = (job.steps || [])
-          .filter((step: any) => step.conclusion === "failure")
-          .map((step: any) => ({
+      const processedJobs = jobs.map((job) => {
+        const steps = job.steps ?? [];
+        // Queued and running jobs both have a null conclusion.
+        const currentStep =
+          job.status === "in_progress"
+            ? steps.find((step) => step.status === "in_progress")
+            : undefined;
+        const failedSteps = steps
+          .filter((step) => step.conclusion === "failure")
+          .map((step) => ({
             name: step.name,
             number: step.number,
           }));
@@ -176,6 +181,10 @@ server.tool(
         return {
           id: job.id,
           name: job.name,
+          status: job.status,
+          current_step: currentStep
+            ? { name: currentStep.name, number: currentStep.number }
+            : undefined,
           conclusion: job.conclusion,
           html_url: job.html_url,
           failed_steps: failedSteps,
