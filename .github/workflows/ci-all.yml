@@ -1,12 +1,12 @@
-# Orchestrates all CI workflows - runs on PRs, pushes to main, and manual dispatch
-# Individual test workflows are called as reusable workflows
+# Orchestrates all CI workflows - runs on pushes to main and manual dispatch.
+# Pull requests already start each of these workflows through its own
+# pull_request trigger, so CI All does not run on them a second time.
 name: CI All
 
 on:
   push:
     branches:
       - main
-  pull_request:
   workflow_dispatch:
 
 permissions:
