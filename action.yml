@@ -243,7 +243,7 @@ runs:
           echo "Subprocess isolation opted out via CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0"
           exit 0
         fi
-        if command -v apt-get >/dev/null && command -v sudo >/dev/null; then
+        if command -v apt-get >/dev/null && sudo -n true 2>/dev/null; then
           for i in 1 2 3; do
             sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap socat && break
             echo "apt-get attempt $i failed, retrying..."
@@ -252,7 +252,7 @@ runs:
         fi
         # Ubuntu 24.04+ restricts unprivileged user namespaces via AppArmor.
         # The sysctl doesn't exist on older kernels — that's fine.
-        if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && command -v sudo >/dev/null; then
+        if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && sudo -n true 2>/dev/null; then
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         fi
 
