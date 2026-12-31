@@ -145,6 +145,10 @@ inputs:
     description: "Force tag mode with tracking comments for pull_request and issue events. Only applicable to pull_request (opened, synchronize, ready_for_review, reopened, labeled) and issue (opened, edited, labeled, assigned) events."
     required: false
     default: "false"
+  token_only:
+    description: "Mint the GitHub App token (github_token output) and exit after passing all repository-access, actor, and fork-PR checks, without running Claude. Skips trigger detection and skips the action's built-in Revoke app token step only once every check passes and the token is handed off; callers MUST revoke the minted token in an if: always() step at the end of the job (see docs/security.md#token-only-mode). If github_token is provided as an override, it is echoed back unchanged."
+    required: false
+    default: "false"
   include_fix_links:
     description: "Include 'Fix this' links in PR code review feedback that open Claude Code with context to fix the identified issue"
     required: false
@@ -186,7 +190,7 @@ outputs:
     value: ${{ steps.run.outputs.branch_name }}
   github_token:
     description: "The GitHub token used by the action (Claude App token if available)"
-    value: ${{ steps.run.outputs.github_token }}
+    value: ${{ (inputs.token_only != 'true' || steps.run.outputs.token_only_handed_off == 'true') && steps.run.outputs.github_token || '' }}
   structured_output:
     description: "JSON string containing all structured output fields when --json-schema is provided in claude_args. Use fromJSON() to parse: fromJSON(steps.id.outputs.structured_output).field_name"
     value: ${{ steps.run.outputs.structured_output }}
@@ -348,6 +352,7 @@ runs:
         BOT_ID: ${{ inputs.bot_id }}
         BOT_NAME: ${{ inputs.bot_name }}
         TRACK_PROGRESS: ${{ inputs.track_progress }}
+        TOKEN_ONLY: ${{ inputs.token_only == 'true' && 'true' || 'false' }}
         INCLUDE_FIX_LINKS: ${{ inputs.include_fix_links }}
         ADDITIONAL_PERMISSIONS: ${{ inputs.additional_permissions }}
         CLAUDE_ARGS: ${{ inputs.claude_args }}
@@ -475,7 +480,7 @@ runs:
       run: rm -f "${RUNNER_TEMP:?}/git-credentials-session.config"
 
     - name: Revoke app token
-      if: always() && inputs.github_token == '' && steps.run.outputs.github_token != '' && steps.run.outputs.skipped_due_to_workflow_validation_mismatch != 'true'
+      if: always() && inputs.github_token == '' && steps.run.outputs.github_token != '' && steps.run.outputs.skipped_due_to_workflow_validation_mismatch != 'true' && !(inputs.token_only == 'true' && steps.run.outputs.token_only_handed_off == 'true')
       shell: bash
       env:
         APP_TOKEN: ${{ steps.run.outputs.github_token }}

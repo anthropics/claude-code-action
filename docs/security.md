@@ -210,6 +210,40 @@ The following permissions are requested but not yet actively used. These will en
 - **Checks** (Read): For reading check run results
 - **Workflows** (Read & Write): For triggering and managing GitHub Actions workflows
 
+## Token-Only Mode
+
+Setting `token_only: "true"` mints and outputs `github_token` without running trigger detection or Claude.
+
+- **Same access checks apply**: Before handing off the token, the action still runs `checkWritePermissions` (for entity and `workflow_run` events), `checkBotActorPullRequestAuthor`, fork-PR checks (`allow_fork_prs`), and `checkHumanActor` (`allowed_bots`). If any check fails or skips, the built-in `Revoke app token` step revokes any minted App token immediately and `outputs.github_token` is empty.
+- **Callers must revoke handed-off tokens**: Because composite actions cannot define a `post:` hook, `Revoke app token` is skipped only when both `inputs.token_only == 'true'` and the action sets `steps.run.outputs.token_only_handed_off == 'true'`. Add an `if: always()` cleanup step at the end of the job so the minted App token does not remain valid until expiry:
+
+```yaml
+- name: Mint App token
+  id: claude_token
+  uses: anthropics/claude-code-action@v1
+  with:
+    token_only: "true"
+
+- name: Use App token
+  env:
+    GH_TOKEN: ${{ steps.claude_token.outputs.github_token }}
+  run: gh pr view "$PR_NUMBER"
+
+- name: Revoke App token
+  if: always() && steps.claude_token.outputs.github_token != ''
+  env:
+    APP_TOKEN: ${{ steps.claude_token.outputs.github_token }}
+  run: |
+    curl -q -L \
+      --connect-timeout 5 \
+      --max-time 10 \
+      -X DELETE \
+      -H "Accept: application/vnd.github+json" \
+      -H "Authorization: Bearer $APP_TOKEN" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      "${GITHUB_API_URL:-https://api.github.com}/installation/token" || true
+```
+
 ## Commit Signing
 
 By default, commits made by Claude are unsigned. You can enable commit signing using one of two methods:

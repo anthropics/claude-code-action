@@ -293,11 +293,11 @@ async function run() {
       throw error;
     }
 
-    octokit = createOctokit(githubToken);
-
     // Set GITHUB_TOKEN and GH_TOKEN in process env for downstream usage
     process.env.GITHUB_TOKEN = githubToken;
     process.env.GH_TOKEN = githubToken;
+
+    octokit = createOctokit(githubToken);
 
     // Check write permissions for entity contexts, and for workflow_run
     // events, whose upstream run may have been started by an actor without
@@ -316,19 +316,21 @@ async function run() {
       }
     }
 
-    // Check trigger conditions
-    const containsTrigger =
-      modeName === "tag"
-        ? isEntityContext(context) && checkContainsTrigger(context)
-        : !!context.inputs?.prompt &&
-          !(isEntityContext(context) && isModeration(context));
-    console.log(`Mode: ${modeName}`);
-    console.log(`Trigger result: ${containsTrigger}`);
+    // Check trigger conditions (skipped in token_only mode)
+    if (!context.inputs.tokenOnly) {
+      const containsTrigger =
+        modeName === "tag"
+          ? isEntityContext(context) && checkContainsTrigger(context)
+          : !!context.inputs?.prompt &&
+            !(isEntityContext(context) && isModeration(context));
+      console.log(`Mode: ${modeName}`);
+      console.log(`Trigger result: ${containsTrigger}`);
 
-    if (!containsTrigger) {
-      console.log("No trigger found, skipping remaining steps");
-      core.setOutput("github_token", githubToken);
-      return;
+      if (!containsTrigger) {
+        console.log("No trigger found, skipping remaining steps");
+        core.setOutput("github_token", githubToken);
+        return;
+      }
     }
 
     const { rest } = octokit;
@@ -360,6 +362,17 @@ async function run() {
 
     // Bots comment on and review refused forks too, and those runs are only skipped.
     if (!isPullRequestEvent(context)) await checkAuthorForBot(context);
+
+    if (context.inputs.tokenOnly) {
+      // Prepare normally enforces checkHumanActor, which blocks disallowed bots (including [bot] actors that checkWritePermissions defers to it). Run it before handing off the token so token_only keeps the exact same actor gate.
+      await checkHumanActor(octokit.rest, context);
+      console.log(
+        "token_only is set, exiting after passing permission and actor checks",
+      );
+      core.setOutput("token_only_handed_off", "true");
+      core.setOutput("github_token", githubToken);
+      return;
+    }
 
     // Run prepare
     // Commands that run checkout code are denied on PRs from authors without write
