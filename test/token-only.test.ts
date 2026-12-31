@@ -250,7 +250,7 @@ describe("token_only mode", () => {
     expect(result.log).toContain("Skipped, because allow_fork_prs");
     expect(result.requests).toEqual([]);
     expect(result.outputs.token_only_handed_off).toBeUndefined();
-    expect(result.outputs.github_token).toBeUndefined();
+    expect(result.outputs.github_token).toBe("");
   });
 
   test("skips a fork pull_request_target without handing off the token when allow_fork_prs is off", async () => {
