@@ -56,6 +56,7 @@ const ENV_KEYS = [
   "ALLOWED_BOTS",
   "ALLOWED_NON_WRITE_USERS",
   "TRACK_PROGRESS",
+  "TOKEN_ONLY",
   "INCLUDE_FIX_LINKS",
   "INCLUDE_COMMENTS_BY_ACTOR",
   "EXCLUDE_COMMENTS_BY_ACTOR",
@@ -354,6 +355,7 @@ describe("parseGitHubContext", () => {
       expect(inputs.allowedBots).toBe("");
       expect(inputs.allowedNonWriteUsers).toBe("");
       expect(inputs.trackProgress).toBe(false);
+      expect(inputs.tokenOnly).toBe(false);
       expect(inputs.includeFixLinks).toBe(false);
       expect(inputs.includeCommentsByActor).toBe("");
       expect(inputs.excludeCommentsByActor).toBe("");
@@ -377,6 +379,7 @@ describe("parseGitHubContext", () => {
       process.env.ALLOWED_BOTS = "dependabot[bot]";
       process.env.ALLOWED_NON_WRITE_USERS = "trusted-user";
       process.env.TRACK_PROGRESS = "true";
+      process.env.TOKEN_ONLY = "true";
       process.env.INCLUDE_FIX_LINKS = "true";
       process.env.INCLUDE_COMMENTS_BY_ACTOR = "alice";
       process.env.EXCLUDE_COMMENTS_BY_ACTOR = "bob";
@@ -405,6 +408,7 @@ describe("parseGitHubContext", () => {
       expect(inputs.allowedBots).toBe("dependabot[bot]");
       expect(inputs.allowedNonWriteUsers).toBe("trusted-user");
       expect(inputs.trackProgress).toBe(true);
+      expect(inputs.tokenOnly).toBe(true);
       expect(inputs.includeFixLinks).toBe(true);
       expect(inputs.includeCommentsByActor).toBe("alice");
       expect(inputs.excludeCommentsByActor).toBe("bob");
@@ -413,6 +417,7 @@ describe("parseGitHubContext", () => {
     test("boolean inputs only accept the lowercase string true", () => {
       process.env.USE_STICKY_COMMENT = "TRUE";
       process.env.USE_COMMIT_SIGNING = "1";
+      process.env.TOKEN_ONLY = "TRUE";
 
       setEvent("issues", {
         action: "opened",
@@ -424,6 +429,7 @@ describe("parseGitHubContext", () => {
 
       expect(inputs.useStickyComment).toBe(false);
       expect(inputs.useCommitSigning).toBe(false);
+      expect(inputs.tokenOnly).toBe(false);
     });
   });
 });

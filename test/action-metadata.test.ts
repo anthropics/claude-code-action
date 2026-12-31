@@ -169,4 +169,35 @@ describe("action metadata", () => {
     }
     expect(inScripts).toEqual([]);
   });
+
+  test("should declare token_only defaulting to false and normalize TOKEN_ONLY", () => {
+    const metadata = readMetadata("action.yml");
+
+    expect(metadata).toMatch(
+      /^  token_only:\n    description: .+\n    required: false\n    default: "false"$/m,
+    );
+    expect(metadata).toContain(
+      "        TOKEN_ONLY: ${{ inputs.token_only == 'true' && 'true' || 'false' }}",
+    );
+  });
+
+  test("should only skip app token revocation in token_only mode after handoff", () => {
+    const metadata = readMetadata("action.yml");
+    const revokeStep = metadata
+      .split(/^    - name: /m)
+      .find((step) => step.startsWith("Revoke app token"));
+
+    expect(revokeStep).toBeDefined();
+    expect(revokeStep).toMatch(
+      /^      if: always\(\) && inputs\.github_token == '' && steps\.run\.outputs\.github_token != '' && steps\.run\.outputs\.skipped_due_to_workflow_validation_mismatch != 'true' && !\(inputs\.token_only == 'true' && steps\.run\.outputs\.token_only_handed_off == 'true'\)$/m,
+    );
+  });
+
+  test("should gate github_token output on handoff when token_only is true", () => {
+    const metadata = readMetadata("action.yml");
+
+    expect(metadata).toMatch(
+      /^  github_token:\n    description: .+\n    value: \$\{\{ \(inputs\.token_only != 'true' \|\| steps\.run\.outputs\.token_only_handed_off == 'true'\) && steps\.run\.outputs\.github_token \|\| '' \}\}$/m,
+    );
+  });
 });
