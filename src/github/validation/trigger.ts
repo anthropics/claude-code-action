@@ -78,6 +78,11 @@ export function checkContainsTrigger(context: ParsedGitHubContext): boolean {
     return true;
   }
 
+  const triggerRegex = new RegExp(
+    `(^|\\s)${escapeRegExp(triggerPhrase)}([\\s.,!?;:]|$)`,
+    "i",
+  );
+
   // Check for assignee trigger
   if (isIssuesAssignedEvent(context)) {
     if (matchesAssigneeTrigger(context, assigneeTrigger)) {
@@ -99,13 +104,9 @@ export function checkContainsTrigger(context: ParsedGitHubContext): boolean {
     const issueBody = context.payload.issue.body || "";
     const issueTitle = context.payload.issue.title || "";
     // Check for exact match with word boundaries or punctuation
-    const regex = new RegExp(
-      `(^|\\s)${escapeRegExp(triggerPhrase)}([\\s.,!?;:]|$)`,
-      "i",
-    );
 
     // Check in body
-    if (regex.test(issueBody)) {
+    if (triggerRegex.test(issueBody)) {
       console.log(
         `Issue body contains exact trigger phrase '${triggerPhrase}'`,
       );
@@ -113,7 +114,7 @@ export function checkContainsTrigger(context: ParsedGitHubContext): boolean {
     }
 
     // Check in title
-    if (regex.test(issueTitle)) {
+    if (triggerRegex.test(issueTitle)) {
       console.log(
         `Issue title contains exact trigger phrase '${triggerPhrase}'`,
       );
@@ -126,13 +127,9 @@ export function checkContainsTrigger(context: ParsedGitHubContext): boolean {
     const prBody = context.payload.pull_request.body || "";
     const prTitle = context.payload.pull_request.title || "";
     // Check for exact match with word boundaries or punctuation
-    const regex = new RegExp(
-      `(^|\\s)${escapeRegExp(triggerPhrase)}([\\s.,!?;:]|$)`,
-      "i",
-    );
 
     // Check in body
-    if (regex.test(prBody)) {
+    if (triggerRegex.test(prBody)) {
       console.log(
         `Pull request body contains exact trigger phrase '${triggerPhrase}'`,
       );
@@ -140,7 +137,7 @@ export function checkContainsTrigger(context: ParsedGitHubContext): boolean {
     }
 
     // Check in title
-    if (regex.test(prTitle)) {
+    if (triggerRegex.test(prTitle)) {
       console.log(
         `Pull request title contains exact trigger phrase '${triggerPhrase}'`,
       );
@@ -155,11 +152,7 @@ export function checkContainsTrigger(context: ParsedGitHubContext): boolean {
   ) {
     const reviewBody = context.payload.review.body || "";
     // Check for exact match with word boundaries or punctuation
-    const regex = new RegExp(
-      `(^|\\s)${escapeRegExp(triggerPhrase)}([\\s.,!?;:]|$)`,
-      "i",
-    );
-    if (regex.test(reviewBody)) {
+    if (triggerRegex.test(reviewBody)) {
       console.log(
         `Pull request review contains exact trigger phrase '${triggerPhrase}'`,
       );
@@ -174,11 +167,7 @@ export function checkContainsTrigger(context: ParsedGitHubContext): boolean {
   ) {
     const commentBody = context.payload.comment.body;
     // Check for exact match with word boundaries or punctuation
-    const regex = new RegExp(
-      `(^|\\s)${escapeRegExp(triggerPhrase)}([\\s.,!?;:]|$)`,
-      "i",
-    );
-    if (regex.test(commentBody)) {
+    if (triggerRegex.test(commentBody)) {
       console.log(`Comment contains exact trigger phrase '${triggerPhrase}'`);
       return true;
     }
