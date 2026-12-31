@@ -1,4 +1,5 @@
 import { parse as parseShellArgs } from "shell-quote";
+import { withoutProgramLookup } from "./program-lookup";
 import type { ClaudeOptions } from "./run-claude";
 import type { Options as SdkOptions } from "@anthropic-ai/claude-agent-sdk";
 
@@ -9,6 +10,7 @@ export type ParsedSdkOptions = {
   sdkOptions: SdkOptions;
   showFullOutput: boolean;
   hasJsonSchema: boolean;
+  fallbackPermissionMode?: SdkOptions["permissionMode"];
 };
 
 // Flags that should accumulate multiple values instead of overwriting
@@ -19,10 +21,40 @@ const ACCUMULATING_FLAGS = new Set([
   "disallowedTools",
   "disallowed-tools",
   "mcp-config",
+  "add-dir",
 ]);
 
 // Delimiter used to join accumulated flag values
-const ACCUMULATE_DELIMITER = "\x00";
+export const ACCUMULATE_DELIMITER = "\x00";
+
+// shell-quote treats ()|&;<> as control operators and splits adjacent text
+// around them into separate tokens (returned as `{op}` objects, which we then
+// dropped). For CLI args these must be literal characters — e.g. unquoted
+// `--allowedTools Bash(gh:*)` was being mangled into bare `Bash`, silently
+// widening a scoped permission rule to Bash(*). We escape each metachar to a
+// Unicode private-use codepoint before parsing and restore it afterward,
+// keeping shell-quote's quote/whitespace handling intact.
+const SHELL_META_PAIRS: [string, string][] = [
+  ["(", ""],
+  [")", ""],
+  ["|", ""],
+  ["&", ""],
+  [";", ""],
+  ["<", ""],
+  [">", ""],
+];
+const SHELL_META_ESCAPE = new Map(SHELL_META_PAIRS);
+const SHELL_META_UNESCAPE = new Map(SHELL_META_PAIRS.map(([k, v]) => [v, k]));
+const SHELL_META_ESCAPE_RE = /[()|&;<>]/g;
+const SHELL_META_UNESCAPE_RE = /[-]/g;
+
+export function escapeShellMeta(s: string): string {
+  return s.replace(SHELL_META_ESCAPE_RE, (c) => SHELL_META_ESCAPE.get(c)!);
+}
+
+export function unescapeShellMeta(s: string): string {
+  return s.replace(SHELL_META_UNESCAPE_RE, (c) => SHELL_META_UNESCAPE.get(c)!);
+}
 
 // Built-in tool names recognized by the Claude Agent SDK.
 // These are the tools the SDK can register via Options.tools (string[] form).
@@ -162,15 +194,25 @@ function stripShellComments(input: string): string {
  * Accumulating flags also consume all consecutive non-flag values
  * (e.g., --allowed-tools "Tool1" "Tool2" "Tool3" captures all three).
  */
-function parseClaudeArgsToExtraArgs(
+export function parseClaudeArgsToExtraArgs(
   claudeArgs?: string,
 ): Record<string, string | null> {
   if (!claudeArgs?.trim()) return {};
 
   const result: Record<string, string | null> = {};
-  const args = parseShellArgs(stripShellComments(claudeArgs)).filter(
-    (arg): arg is string => typeof arg === "string",
-  );
+  const args = parseShellArgs(escapeShellMeta(stripShellComments(claudeArgs)))
+    .map((arg) => {
+      if (typeof arg === "string") return unescapeShellMeta(arg);
+      // With control metachars escaped above, the only non-string shell-quote
+      // can still emit is a glob op (bareword containing *, ?, or [). Its
+      // `pattern` field is the verbatim token text — use it as-is so values
+      // like `Bash(cmd:*)` and `Read(path/**)` round-trip intact.
+      if (typeof arg === "object" && arg !== null && "pattern" in arg) {
+        return unescapeShellMeta((arg as { pattern: string }).pattern);
+      }
+      return undefined;
+    })
+    .filter((arg): arg is string => typeof arg === "string");
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -209,6 +251,21 @@ function parseClaudeArgsToExtraArgs(
 }
 
 /**
+ * The permission mode the CLI ends up with: the last one given. `--permission-mode=x`
+ * is kept under its own key, with the value in the key's name.
+ */
+function lastPermissionMode(
+  extraArgs: Record<string, string | null>,
+): string | null | undefined {
+  const modes = Object.entries(extraArgs).flatMap(([flag, value]) => {
+    if (flag === "permission-mode") return [value];
+    const [name, inlineValue] = flag.split(/=(.*)/s);
+    return name === "permission-mode" ? [inlineValue ?? null] : [];
+  });
+  return modes.at(-1);
+}
+
+/**
  * Parse ClaudeOptions into SDK-compatible options
  * Uses extraArgs for CLI pass-through instead of duplicating option parsing
  */
@@ -222,6 +279,20 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
 
   // Detect if --json-schema is present (for hasJsonSchema flag)
   const hasJsonSchema = "json-schema" in extraArgs;
+
+  const modelFromClaudeArgs = extraArgs["model"] || undefined;
+  delete extraArgs["model"];
+
+  const maxTurnsFromClaudeArgs = extraArgs["max-turns"] || undefined;
+  delete extraArgs["max-turns"];
+
+  const additionalDirectories = extraArgs["add-dir"]
+    ? extraArgs["add-dir"]
+        .split(ACCUMULATE_DELIMITER)
+        .map((dir) => dir.trim())
+        .filter(Boolean)
+    : [];
+  delete extraArgs["add-dir"];
 
   // Extract and merge allowedTools from all sources:
   // 1. From extraArgs (parsed from claudeArgs - contains tag mode's tools)
@@ -267,8 +338,11 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
   const directDisallowedTools = options.disallowedTools
     ? options.disallowedTools.split(",").map((t) => t.trim())
     : [];
+  // Not deduplicated: a rule can hold a comma, so these can be pieces of rules, and the
+  // SDK joins them again. Dropping a repeated piece would break a rule and the ones after it.
   const mergedDisallowedTools = [
-    ...new Set([...extraArgsDisallowedTools, ...directDisallowedTools]),
+    ...extraArgsDisallowedTools,
+    ...directDisallowedTools,
   ];
   delete extraArgs["disallowedTools"];
   delete extraArgs["disallowed-tools"];
@@ -284,7 +358,7 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
   }
 
   // Build custom environment
-  const env: Record<string, string | undefined> = { ...process.env };
+  const env = withoutProgramLookup({ ...process.env });
   if (process.env.INPUT_ACTION_INPUTS_PRESENT) {
     env.GITHUB_ACTION_INPUTS = process.env.INPUT_ACTION_INPUTS_PRESENT;
   }
@@ -296,6 +370,10 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
   // not by the Claude session.
   delete env.ACTIONS_ID_TOKEN_REQUEST_URL;
   delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+
+  // Remove ALL_INPUTS as it is only needed during initial setup to determine
+  // input presence (collectActionInputsPresence) and contains serialized workflow inputs.
+  delete env.ALL_INPUTS;
 
   // Build system prompt option - default to claude_code preset
   let systemPrompt: SdkOptions["systemPrompt"];
@@ -326,8 +404,12 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
   // Build SDK options - use merged tools from both direct options and claudeArgs
   const sdkOptions: SdkOptions = {
     // Direct options from ClaudeOptions inputs
-    model: options.model,
-    maxTurns: options.maxTurns ? parseInt(options.maxTurns, 10) : undefined,
+    model: options.model || modelFromClaudeArgs,
+    maxTurns: options.maxTurns
+      ? parseInt(options.maxTurns, 10)
+      : maxTurnsFromClaudeArgs
+        ? parseInt(maxTurnsFromClaudeArgs, 10)
+        : undefined,
     allowedTools:
       mergedAllowedTools.length > 0 ? mergedAllowedTools : undefined,
     disallowedTools:
@@ -341,6 +423,8 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
     systemPrompt,
     fallbackModel: options.fallbackModel,
     pathToClaudeCodeExecutable: options.pathToClaudeCodeExecutable,
+    additionalDirectories:
+      additionalDirectories.length > 0 ? additionalDirectories : undefined,
 
     // Pass through claudeArgs as extraArgs - CLI handles --mcp-config, --json-schema, etc.
     // Note: allowedTools and disallowedTools have been removed from extraArgs to prevent duplicates
@@ -363,5 +447,10 @@ export function parseSdkOptions(options: ClaudeOptions): ParsedSdkOptions {
     sdkOptions,
     showFullOutput,
     hasJsonSchema,
+    // Only when auto mode is what the session ends up asking for: a mode someone
+    // chose in claude_args must stay as they set it.
+    ...(lastPermissionMode(extraArgs) === "auto" && {
+      fallbackPermissionMode: options.fallbackPermissionMode,
+    }),
   };
 }

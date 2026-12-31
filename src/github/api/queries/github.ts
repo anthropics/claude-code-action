@@ -6,7 +6,9 @@ export const PR_QUERY = `
       pullRequest(number: $number) {
         title
         body
+        bodyHTML
         author {
+          __typename
           login
         }
         baseRefName
@@ -25,7 +27,7 @@ export const PR_QUERY = `
         additions
         deletions
         state
-        labels(first: 1) {
+        labels(first: 100) {
           nodes {
             name
           }
@@ -56,7 +58,9 @@ export const PR_QUERY = `
             id
             databaseId
             body
+            bodyHTML
             author {
+              __typename
               login
             }
             createdAt
@@ -70,9 +74,11 @@ export const PR_QUERY = `
             id
             databaseId
             author {
+              __typename
               login
             }
             body
+            bodyHTML
             state
             submittedAt
             updatedAt
@@ -82,9 +88,12 @@ export const PR_QUERY = `
                 id
                 databaseId
                 body
+                bodyHTML
                 path
                 line
+                diffHunk
                 author {
+                  __typename
                   login
                 }
                 createdAt
@@ -106,14 +115,16 @@ export const ISSUE_QUERY = `
       issue(number: $number) {
         title
         body
+        bodyHTML
         author {
+          __typename
           login
         }
         createdAt
         updatedAt
         lastEditedAt
         state
-        labels(first: 1) {
+        labels(first: 100) {
           nodes {
             name
           }
@@ -123,7 +134,9 @@ export const ISSUE_QUERY = `
             id
             databaseId
             body
+            bodyHTML
             author {
+              __typename
               login
             }
             createdAt

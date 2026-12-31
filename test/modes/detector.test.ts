@@ -76,6 +76,20 @@ describe("detectMode with enhanced routing", () => {
       expect(detectMode(context)).toBe("agent");
     });
 
+    it("should use tag mode when track_progress is true for pull_request.labeled", () => {
+      const context: GitHubContext = {
+        ...baseContext,
+        eventName: "pull_request",
+        eventAction: "labeled",
+        payload: { pull_request: { number: 1 } } as any,
+        entityNumber: 1,
+        isPR: true,
+        inputs: { ...baseContext.inputs, trackProgress: true },
+      };
+
+      expect(detectMode(context)).toBe("tag");
+    });
+
     it("should throw error when track_progress is used with unsupported PR action", () => {
       const context: GitHubContext = {
         ...baseContext,
@@ -157,7 +171,7 @@ describe("detectMode with enhanced routing", () => {
         eventName: "issue_comment",
         payload: {
           issue: { number: 1, body: "Test" },
-          comment: { body: "@claude help" },
+          comment: { body: "@claude help", user: { login: "test-user" } },
         } as any,
         entityNumber: 1,
         isPR: false,
@@ -172,7 +186,7 @@ describe("detectMode with enhanced routing", () => {
         eventName: "issue_comment",
         payload: {
           issue: { number: 1, body: "Test" },
-          comment: { body: "@claude help" },
+          comment: { body: "@claude help", user: { login: "test-user" } },
         } as any,
         entityNumber: 1,
         isPR: false,
@@ -188,7 +202,7 @@ describe("detectMode with enhanced routing", () => {
         eventName: "pull_request_review_comment",
         payload: {
           pull_request: { number: 1, body: "Test" },
-          comment: { body: "@claude check this" },
+          comment: { body: "@claude check this", user: { login: "test-user" } },
         } as any,
         entityNumber: 1,
         isPR: true,

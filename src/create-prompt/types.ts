@@ -5,6 +5,7 @@ export type CommonFields = {
   claudeCommentId: string;
   triggerPhrase: string;
   triggerUsername?: string;
+  triggerUserId?: number;
   prompt?: string;
   claudeBranch?: string;
 };
@@ -75,7 +76,7 @@ type IssueLabeledEvent = {
   issueNumber: string;
   baseBranch: string;
   claudeBranch: string;
-  labelTrigger: string;
+  labelTrigger?: string;
 };
 
 type PullRequestBaseEvent = {

@@ -140,9 +140,12 @@ To allow Claude to view workflow run results, job logs, and CI status:
 
 3. **Claude will automatically get access to CI/CD tools**:
    When you enable `actions: read`, Claude can use the following MCP tools:
+
    - `mcp__github_ci__get_ci_status` - View workflow run statuses
    - `mcp__github_ci__get_workflow_run_details` - Get detailed workflow information
    - `mcp__github_ci__download_job_log` - Download and analyze job logs
+
+   On pull requests from outside contributors, the contributor can control the text of job logs. See [Security](./security.md#running-code-from-pull-requests) for how to turn off the tools that read them.
 
 ### Example: Debugging Failed CI Runs
 
@@ -228,7 +231,7 @@ By default, Claude only has access to:
 - Comment management (creating/updating comments)
 - Basic GitHub operations
 
-Claude does **not** have access to execute arbitrary Bash commands by default. If you want Claude to run specific commands (e.g., npm install, npm test), you must explicitly allow them using the `claude_args` configuration:
+In [auto mode](./usage.md#permission-mode), the default, a safety review decides any Bash command that no allow rule covers. To let specific commands (e.g., npm install, npm test) run without review, or to allow them under `--permission-mode acceptEdits`, add them with `--allowedTools`:
 
 **Note**: If your repository has a `.mcp.json` file in the root directory, Claude will automatically detect and use the MCP server tools defined there. However, these tools still need to be explicitly allowed.
 
@@ -240,6 +243,8 @@ Claude does **not** have access to execute arbitrary Bash commands by default. I
       --disallowedTools "TaskOutput,KillTask"
     # ... other inputs
 ```
+
+**Note**: On pull requests whose author does not have write access, commands that commonly run repository code, such as `npm`, are denied even if you allow them here. See [Security](./security.md#running-code-from-pull-requests).
 
 **Note**: The base GitHub tools are always included. Use `--allowedTools` to add additional tools (including specific Bash commands), and `--disallowedTools` to prevent specific tools from being used.
 
@@ -274,6 +279,29 @@ For provider-specific models:
       --model claude-4-0-sonnet@20250805
     # ... other inputs
 ```
+
+### 1M context models through an API gateway
+
+When `ANTHROPIC_BASE_URL` points to an Anthropic-compatible API gateway,
+Claude Code may not be able to verify that the gateway supports a model's native
+1M context window and can budget the session at 200K instead. Append the
+`[1m]` selector to explicitly use the 1M context window for supported models,
+including Claude Opus 5 and Claude Sonnet 5:
+
+```yaml
+- uses: anthropics/claude-code-action@v1
+  with:
+    claude_args: |
+      --model "claude-opus-5[1m]"
+    # ... other inputs
+```
+
+Use the same selector when setting a model through `ANTHROPIC_MODEL` or another
+Claude Code model environment variable. The selector is resolved by Claude Code
+before requests are sent to the provider. The action's sanitized result output
+includes each model's resolved
+`contextWindow` and `maxOutputTokens` under `modelUsage`, so these limits are
+visible without enabling `show_full_output`.
 
 ## Claude Code Settings
 
@@ -337,17 +365,17 @@ For a complete list of available settings and their descriptions, see the [Claud
 
 Many individual input parameters have been consolidated into `claude_args` or `settings`. Here's how to migrate:
 
-| Old Input             | New Approach                                             |
-| --------------------- | -------------------------------------------------------- |
-| `allowed_tools`       | Use `claude_args: "--allowedTools Tool1,Tool2"`          |
-| `disallowed_tools`    | Use `claude_args: "--disallowedTools Tool1,Tool2"`       |
-| `max_turns`           | Use `claude_args: "--max-turns 10"`                      |
-| `model`               | Use `claude_args: "--model claude-4-0-sonnet-20250805"`  |
-| `claude_env`          | Use `settings` with `"env"` object                       |
-| `custom_instructions` | Use `claude_args: "--system-prompt 'Your instructions'"` |
-| `mcp_config`          | Use `claude_args: "--mcp-config '{...}'"`                |
-| `direct_prompt`       | Use `prompt` input instead                               |
-| `override_prompt`     | Use `prompt` with GitHub context variables               |
+| Old Input             | New Approach                                                    |
+| --------------------- | --------------------------------------------------------------- |
+| `allowed_tools`       | Use `claude_args: "--allowedTools Tool1,Tool2"`                 |
+| `disallowed_tools`    | Use `claude_args: "--disallowedTools Tool1,Tool2"`              |
+| `max_turns`           | Use `claude_args: "--max-turns 10"`                             |
+| `model`               | Use `claude_args: "--model claude-4-0-sonnet-20250805"`         |
+| `claude_env`          | Use `settings` with `"env"` object                              |
+| `custom_instructions` | Use `claude_args: "--append-system-prompt 'Your instructions'"` |
+| `mcp_config`          | Use `claude_args: "--mcp-config '{...}'"`                       |
+| `direct_prompt`       | Use `prompt` input instead                                      |
+| `override_prompt`     | Use `prompt` with GitHub context variables                      |
 
 ## Custom Executables for Specialized Environments
 

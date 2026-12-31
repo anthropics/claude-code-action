@@ -15,11 +15,32 @@ import type {
 } from "../src/github/types";
 import type { GitHubFileWithSHA } from "../src/github/data/fetcher";
 
+// What GitHub renders for the simple Markdown in these tests: paragraphs,
+// line breaks and images.
+function rendered(markdown: string): string {
+  return markdown
+    .split(/\n\s*\n/)
+    .filter((paragraph) => paragraph.trim())
+    .map(
+      (paragraph) =>
+        `<p>${paragraph
+          .split("\n")
+          .map((line) =>
+            line
+              .trim()
+              .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1">'),
+          )
+          .join("<br>\n")}</p>`,
+    )
+    .join("\n");
+}
+
 describe("formatContext", () => {
   test("formats PR context correctly", () => {
     const prData: GitHubPullRequest = {
       title: "Test PR",
       body: "PR body",
+      bodyHTML: rendered("PR body"),
       author: { login: "test-user" },
       baseRefName: "main",
       headRefName: "feature/test",
@@ -54,6 +75,7 @@ describe("formatContext", () => {
 PR Author: test-user
 PR Branch: feature/test -> main
 PR State: OPEN
+PR Labels: none
 PR Additions: 50
 PR Deletions: 30
 Total Commits: 3
@@ -61,10 +83,96 @@ Changed Files: 2 files`,
     );
   });
 
+  test("formats PR context with labels", () => {
+    const prData: GitHubPullRequest = {
+      title: "Test PR",
+      body: "PR body",
+      bodyHTML: rendered("PR body"),
+      author: { login: "test-user" },
+      baseRefName: "main",
+      headRefName: "feature/test",
+      headRefOid: "abc123",
+      isCrossRepository: false,
+      headRepository: { owner: { login: "testowner" }, name: "testrepo" },
+      createdAt: "2023-01-01T00:00:00Z",
+      additions: 50,
+      deletions: 30,
+      state: "OPEN",
+      labels: {
+        nodes: [{ name: "bug" }, { name: "enhancement" }],
+      },
+      commits: {
+        totalCount: 3,
+        nodes: [],
+      },
+      files: {
+        nodes: [{} as GitHubFile, {} as GitHubFile],
+      },
+      comments: {
+        nodes: [],
+      },
+      reviews: {
+        nodes: [],
+      },
+    };
+
+    const result = formatContext(prData, true);
+    expect(result).toBe(
+      `PR Title: Test PR
+PR Author: test-user
+PR Branch: feature/test -> main
+PR State: OPEN
+PR Labels: bug, enhancement
+PR Additions: 50
+PR Deletions: 30
+Total Commits: 3
+Changed Files: 2 files`,
+    );
+  });
+
+  test("renders an unknown file count when GraphQL returns null files (very large PR)", () => {
+    // GitHub declines to compute the diff for very large PRs and returns
+    // `files: null`. `changedFiles` is misreported as 0 in that case, so the
+    // count must render as unavailable rather than "0 files".
+    const prData: GitHubPullRequest = {
+      title: "Very large PR",
+      body: "PR body",
+      bodyHTML: rendered("PR body"),
+      author: { login: "test-user" },
+      baseRefName: "main",
+      headRefName: "feature/test",
+      headRefOid: "abc123",
+      isCrossRepository: false,
+      headRepository: { owner: { login: "testowner" }, name: "testrepo" },
+      createdAt: "2023-01-01T00:00:00Z",
+      additions: 50,
+      deletions: 30,
+      state: "OPEN",
+      labels: {
+        nodes: [],
+      },
+      commits: {
+        totalCount: 3,
+        nodes: [],
+      },
+      files: null,
+      comments: {
+        nodes: [],
+      },
+      reviews: {
+        nodes: [],
+      },
+    };
+
+    const result = formatContext(prData, true);
+    expect(result).toContain("Changed Files: unknown (file list unavailable)");
+  });
+
   test("formats Issue context correctly", () => {
     const issueData: GitHubIssue = {
       title: "Test Issue",
       body: "Issue body",
+      bodyHTML: rendered("Issue body"),
       author: { login: "test-user" },
       createdAt: "2023-01-01T00:00:00Z",
       state: "OPEN",
@@ -80,8 +188,54 @@ Changed Files: 2 files`,
     expect(result).toBe(
       `Issue Title: Test Issue
 Issue Author: test-user
-Issue State: OPEN`,
+Issue State: OPEN
+Issue Labels: none`,
     );
+  });
+
+  test("formats Issue context with labels", () => {
+    const issueData: GitHubIssue = {
+      title: "Test Issue",
+      body: "Issue body",
+      bodyHTML: rendered("Issue body"),
+      author: { login: "test-user" },
+      createdAt: "2023-01-01T00:00:00Z",
+      state: "OPEN",
+      labels: {
+        nodes: [
+          { name: "architecture" },
+          { name: "agent-sdk" },
+          { name: "drift:functional" },
+        ],
+      },
+      comments: {
+        nodes: [],
+      },
+    };
+
+    const result = formatContext(issueData, false);
+    expect(result).toBe(
+      `Issue Title: Test Issue
+Issue Author: test-user
+Issue State: OPEN
+Issue Labels: architecture, agent-sdk, drift:functional`,
+    );
+  });
+
+  test("renders a deleted (null-author) issue author as 'ghost'", () => {
+    const issueData: GitHubIssue = {
+      title: "Test Issue",
+      body: "Issue body",
+      bodyHTML: rendered("Issue body"),
+      author: null,
+      createdAt: "2023-01-01T00:00:00Z",
+      state: "OPEN",
+      labels: { nodes: [] },
+      comments: { nodes: [] },
+    };
+
+    const result = formatContext(issueData, false);
+    expect(result).toContain("Issue Author: ghost");
   });
 });
 
@@ -104,20 +258,34 @@ Some more text.`;
       ],
     ]);
 
-    const result = formatBody(body, imageUrlMap);
+    const result = formatBody(body, imageUrlMap, rendered(body));
     expect(result)
       .toBe(`Here is some text with an image: ![](/tmp/github-images/image-1234-0.png)
-    
+
 And another one: ![](/tmp/github-images/image-1234-1.jpg)
 
 Some more text.`);
+  });
+
+  test("leaves the body out without GitHub's rendering of it", () => {
+    expect(formatBody("Text", new Map())).toBe(
+      "(text left out because GitHub's rendering of it wasn't available)",
+    );
+    expect(formatBody("", new Map())).toBe("");
+  });
+
+  test("redacts tokens in GitHub's rendering", () => {
+    const token = "ghp_" + "a".repeat(36);
+    expect(formatBody("", new Map(), `<p>${token}</p>`)).toBe(
+      "[REDACTED_GITHUB_TOKEN]",
+    );
   });
 
   test("handles empty image map", () => {
     const body = "No images here";
     const imageUrlMap = new Map<string, string>();
 
-    const result = formatBody(body, imageUrlMap);
+    const result = formatBody(body, imageUrlMap, rendered(body));
     expect(result).toBe("No images here");
   });
 
@@ -130,7 +298,7 @@ Some more text.`);
       ],
     ]);
 
-    const result = formatBody(body, imageUrlMap);
+    const result = formatBody(body, imageUrlMap, rendered(body));
     expect(result).toBe("![](https://example.com/image.png)");
   });
 
@@ -145,7 +313,7 @@ Second: ![img](https://github.com/user-attachments/assets/test.png)`;
       ],
     ]);
 
-    const result = formatBody(body, imageUrlMap);
+    const result = formatBody(body, imageUrlMap, rendered(body));
     expect(result).toBe(`First: ![](/tmp/github-images/image-1234-0.png)
 Second: ![](/tmp/github-images/image-1234-0.png)`);
   });
@@ -158,6 +326,7 @@ describe("formatComments", () => {
         id: "1",
         databaseId: "100001",
         body: "First comment",
+        bodyHTML: rendered("First comment"),
         author: { login: "user1" },
         createdAt: "2023-01-01T00:00:00Z",
       },
@@ -165,6 +334,7 @@ describe("formatComments", () => {
         id: "2",
         databaseId: "100002",
         body: "Second comment",
+        bodyHTML: rendered("Second comment"),
         author: { login: "user2" },
         createdAt: "2023-01-02T00:00:00Z",
       },
@@ -173,6 +343,25 @@ describe("formatComments", () => {
     const result = formatComments(comments);
     expect(result).toBe(
       `[user1 at 2023-01-01T00:00:00Z]: First comment\n\n[user2 at 2023-01-02T00:00:00Z]: Second comment`,
+    );
+  });
+
+  test("renders deleted (null-author) comments as 'ghost'", () => {
+    // GitHub returns author: null for comments from deleted accounts.
+    const comments: GitHubComment[] = [
+      {
+        id: "1",
+        databaseId: "100001",
+        body: "From a deleted account",
+        bodyHTML: rendered("From a deleted account"),
+        author: null,
+        createdAt: "2023-01-01T00:00:00Z",
+      },
+    ];
+
+    const result = formatComments(comments);
+    expect(result).toBe(
+      "[ghost at 2023-01-01T00:00:00Z]: From a deleted account",
     );
   });
 
@@ -187,6 +376,9 @@ describe("formatComments", () => {
         id: "1",
         databaseId: "100001",
         body: "Check out this screenshot: ![screenshot](https://github.com/user-attachments/assets/screenshot.png)",
+        bodyHTML: rendered(
+          "Check out this screenshot: ![screenshot](https://github.com/user-attachments/assets/screenshot.png)",
+        ),
         author: { login: "user1" },
         createdAt: "2023-01-01T00:00:00Z",
       },
@@ -194,6 +386,9 @@ describe("formatComments", () => {
         id: "2",
         databaseId: "100002",
         body: "Here's another image: ![bug](https://github.com/user-attachments/assets/bug-report.jpg)",
+        bodyHTML: rendered(
+          "Here's another image: ![bug](https://github.com/user-attachments/assets/bug-report.jpg)",
+        ),
         author: { login: "user2" },
         createdAt: "2023-01-02T00:00:00Z",
       },
@@ -222,6 +417,9 @@ describe("formatComments", () => {
         id: "1",
         databaseId: "100001",
         body: "Two images: ![first](https://github.com/user-attachments/assets/first.png) and ![second](https://github.com/user-attachments/assets/second.png)",
+        bodyHTML: rendered(
+          "Two images: ![first](https://github.com/user-attachments/assets/first.png) and ![second](https://github.com/user-attachments/assets/second.png)",
+        ),
         author: { login: "user1" },
         createdAt: "2023-01-01T00:00:00Z",
       },
@@ -250,6 +448,9 @@ describe("formatComments", () => {
         id: "1",
         databaseId: "100001",
         body: "Image: ![test](https://github.com/user-attachments/assets/test.png)",
+        bodyHTML: rendered(
+          "Image: ![test](https://github.com/user-attachments/assets/test.png)",
+        ),
         author: { login: "user1" },
         createdAt: "2023-01-01T00:00:00Z",
       },
@@ -267,6 +468,7 @@ describe("formatComments", () => {
         id: "1",
         databaseId: "100001",
         body: "Normal comment",
+        bodyHTML: rendered("Normal comment"),
         author: { login: "user1" },
         createdAt: "2023-01-01T00:00:00Z",
         isMinimized: false,
@@ -275,6 +477,7 @@ describe("formatComments", () => {
         id: "2",
         databaseId: "100002",
         body: "Minimized comment",
+        bodyHTML: rendered("Minimized comment"),
         author: { login: "user2" },
         createdAt: "2023-01-02T00:00:00Z",
         isMinimized: true,
@@ -283,6 +486,7 @@ describe("formatComments", () => {
         id: "3",
         databaseId: "100003",
         body: "Another normal comment",
+        bodyHTML: rendered("Another normal comment"),
         author: { login: "user3" },
         createdAt: "2023-01-03T00:00:00Z",
       },
@@ -300,6 +504,7 @@ describe("formatComments", () => {
         id: "1",
         databaseId: "100001",
         body: "Minimized comment 1",
+        bodyHTML: rendered("Minimized comment 1"),
         author: { login: "user1" },
         createdAt: "2023-01-01T00:00:00Z",
         isMinimized: true,
@@ -308,6 +513,7 @@ describe("formatComments", () => {
         id: "2",
         databaseId: "100002",
         body: "Minimized comment 2",
+        bodyHTML: rendered("Minimized comment 2"),
         author: { login: "user2" },
         createdAt: "2023-01-02T00:00:00Z",
         isMinimized: true,
@@ -328,6 +534,7 @@ describe("formatReviewComments", () => {
           databaseId: "300001",
           author: { login: "reviewer1" },
           body: "This is a great PR! LGTM.",
+          bodyHTML: rendered("This is a great PR! LGTM."),
           state: "APPROVED",
           submittedAt: "2023-01-01T00:00:00Z",
           comments: {
@@ -336,6 +543,7 @@ describe("formatReviewComments", () => {
                 id: "comment1",
                 databaseId: "200001",
                 body: "Nice implementation",
+                bodyHTML: rendered("Nice implementation"),
                 author: { login: "reviewer1" },
                 createdAt: "2023-01-01T00:00:00Z",
                 path: "src/index.ts",
@@ -345,6 +553,7 @@ describe("formatReviewComments", () => {
                 id: "comment2",
                 databaseId: "200002",
                 body: "Consider adding error handling",
+                bodyHTML: rendered("Consider adding error handling"),
                 author: { login: "reviewer1" },
                 createdAt: "2023-01-01T00:00:00Z",
                 path: "src/utils.ts",
@@ -362,6 +571,118 @@ describe("formatReviewComments", () => {
     );
   });
 
+  test("includes the diff hunk as context when present", () => {
+    const reviewData = {
+      nodes: [
+        {
+          id: "review1",
+          databaseId: "300001",
+          author: { login: "reviewer1" },
+          body: "",
+          bodyHTML: rendered(""),
+          state: "COMMENTED",
+          submittedAt: "2023-01-01T00:00:00Z",
+          comments: {
+            nodes: [
+              {
+                id: "comment1",
+                databaseId: "200001",
+                body: "This can overflow",
+                bodyHTML: rendered("This can overflow"),
+                author: { login: "reviewer1" },
+                createdAt: "2023-01-01T00:00:00Z",
+                path: "src/index.ts",
+                line: 42,
+                diffHunk: "@@ -40,3 +40,3 @@\n-const a = 1;\n+const a = 2;",
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const result = formatReviewComments(reviewData);
+
+    expect(result).toContain("[Comment on src/index.ts:42]: This can overflow");
+    expect(result).toContain("Diff context:");
+    expect(result).toContain("@@ -40,3 +40,3 @@");
+    expect(result).toContain("+const a = 2;");
+  });
+
+  test("omits the diff context when the comment has no diff hunk", () => {
+    const reviewData = {
+      nodes: [
+        {
+          id: "review1",
+          databaseId: "300001",
+          author: { login: "reviewer1" },
+          body: "",
+          bodyHTML: rendered(""),
+          state: "COMMENTED",
+          submittedAt: "2023-01-01T00:00:00Z",
+          comments: {
+            nodes: [
+              {
+                id: "comment1",
+                databaseId: "200001",
+                body: "No hunk here",
+                bodyHTML: rendered("No hunk here"),
+                author: { login: "reviewer1" },
+                createdAt: "2023-01-01T00:00:00Z",
+                path: "src/index.ts",
+                line: 42,
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const result = formatReviewComments(reviewData);
+
+    expect(result).toContain("[Comment on src/index.ts:42]: No hunk here");
+    expect(result).not.toContain("Diff context:");
+  });
+
+  // GitHub returns line: null and diffHunk: "" for outdated comments whose
+  // line no longer exists in the diff (observed on anthropics/claude-code-action#1025).
+  test("omits the diff context for an outdated comment with an empty diff hunk", () => {
+    const reviewData = {
+      nodes: [
+        {
+          id: "review1",
+          databaseId: "300001",
+          author: { login: "reviewer1" },
+          body: "",
+          bodyHTML: rendered(""),
+          state: "COMMENTED",
+          submittedAt: "2023-01-01T00:00:00Z",
+          comments: {
+            nodes: [
+              {
+                id: "comment1",
+                databaseId: "200001",
+                body: "Outdated comment",
+                bodyHTML: rendered("Outdated comment"),
+                author: { login: "reviewer1" },
+                createdAt: "2023-01-01T00:00:00Z",
+                path: "src/index.ts",
+                line: null,
+                diffHunk: "",
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const result = formatReviewComments(reviewData);
+
+    expect(result).toContain("[Comment on src/index.ts:?]: Outdated comment");
+    expect(result).not.toContain("Diff context:");
+    expect(result).not.toContain("```diff");
+  });
+
   test("formats review with only body (no comments) correctly", () => {
     const reviewData = {
       nodes: [
@@ -370,6 +691,7 @@ describe("formatReviewComments", () => {
           databaseId: "300002",
           author: { login: "reviewer1" },
           body: "Looks good to me!",
+          bodyHTML: rendered("Looks good to me!"),
           state: "APPROVED",
           submittedAt: "2023-01-01T00:00:00Z",
           comments: {
@@ -393,6 +715,7 @@ describe("formatReviewComments", () => {
           databaseId: "300003",
           author: { login: "reviewer1" },
           body: "",
+          bodyHTML: rendered(""),
           state: "COMMENTED",
           submittedAt: "2023-01-01T00:00:00Z",
           comments: {
@@ -401,6 +724,7 @@ describe("formatReviewComments", () => {
                 id: "comment1",
                 databaseId: "200003",
                 body: "Small suggestion here",
+                bodyHTML: rendered("Small suggestion here"),
                 author: { login: "reviewer1" },
                 createdAt: "2023-01-01T00:00:00Z",
                 path: "src/main.ts",
@@ -418,6 +742,30 @@ describe("formatReviewComments", () => {
     );
   });
 
+  test("renders deleted (null-author) reviews as 'ghost'", () => {
+    const reviewData = {
+      nodes: [
+        {
+          id: "review1",
+          databaseId: "300099",
+          author: null,
+          body: "Left before deleting the account",
+          bodyHTML: rendered("Left before deleting the account"),
+          state: "COMMENTED",
+          submittedAt: "2023-01-01T00:00:00Z",
+          comments: {
+            nodes: [],
+          },
+        },
+      ],
+    };
+
+    const result = formatReviewComments(reviewData);
+    expect(result).toBe(
+      `[Review by ghost at 2023-01-01T00:00:00Z]: COMMENTED\nLeft before deleting the account`,
+    );
+  });
+
   test("formats multiple reviews correctly", () => {
     const reviewData = {
       nodes: [
@@ -426,6 +774,7 @@ describe("formatReviewComments", () => {
           databaseId: "300004",
           author: { login: "reviewer1" },
           body: "Needs changes",
+          bodyHTML: rendered("Needs changes"),
           state: "CHANGES_REQUESTED",
           submittedAt: "2023-01-01T00:00:00Z",
           comments: {
@@ -437,6 +786,7 @@ describe("formatReviewComments", () => {
           databaseId: "300005",
           author: { login: "reviewer2" },
           body: "LGTM",
+          bodyHTML: rendered("LGTM"),
           state: "APPROVED",
           submittedAt: "2023-01-02T00:00:00Z",
           comments: {
@@ -470,6 +820,9 @@ describe("formatReviewComments", () => {
           databaseId: "300001",
           author: { login: "reviewer1" },
           body: "Review with image: ![review-img](https://github.com/user-attachments/assets/review.png)",
+          bodyHTML: rendered(
+            "Review with image: ![review-img](https://github.com/user-attachments/assets/review.png)",
+          ),
           state: "APPROVED",
           submittedAt: "2023-01-01T00:00:00Z",
           comments: {
@@ -478,6 +831,9 @@ describe("formatReviewComments", () => {
                 id: "comment1",
                 databaseId: "200001",
                 body: "Comment with image: ![comment-img](https://github.com/user-attachments/assets/comment.png)",
+                bodyHTML: rendered(
+                  "Comment with image: ![comment-img](https://github.com/user-attachments/assets/comment.png)",
+                ),
                 author: { login: "reviewer1" },
                 createdAt: "2023-01-01T00:00:00Z",
                 path: "src/index.ts",
@@ -514,6 +870,7 @@ describe("formatReviewComments", () => {
           databaseId: "300001",
           author: { login: "reviewer1" },
           body: "Good work",
+          bodyHTML: rendered("Good work"),
           state: "APPROVED",
           submittedAt: "2023-01-01T00:00:00Z",
           comments: {
@@ -522,6 +879,9 @@ describe("formatReviewComments", () => {
                 id: "comment1",
                 databaseId: "200001",
                 body: "Two issues: ![issue1](https://github.com/user-attachments/assets/issue1.png) and ![issue2](https://github.com/user-attachments/assets/issue2.png)",
+                bodyHTML: rendered(
+                  "Two issues: ![issue1](https://github.com/user-attachments/assets/issue1.png) and ![issue2](https://github.com/user-attachments/assets/issue2.png)",
+                ),
                 author: { login: "reviewer1" },
                 createdAt: "2023-01-01T00:00:00Z",
                 path: "src/main.ts",
@@ -558,6 +918,7 @@ describe("formatReviewComments", () => {
           databaseId: "300001",
           author: { login: "reviewer1" },
           body: "Review body",
+          bodyHTML: rendered("Review body"),
           state: "APPROVED",
           submittedAt: "2023-01-01T00:00:00Z",
           comments: {
@@ -566,6 +927,9 @@ describe("formatReviewComments", () => {
                 id: "comment1",
                 databaseId: "200001",
                 body: "Image: ![test](https://github.com/user-attachments/assets/test.png)",
+                bodyHTML: rendered(
+                  "Image: ![test](https://github.com/user-attachments/assets/test.png)",
+                ),
                 author: { login: "reviewer1" },
                 createdAt: "2023-01-01T00:00:00Z",
                 path: "src/index.ts",
@@ -591,6 +955,7 @@ describe("formatReviewComments", () => {
           databaseId: "300001",
           author: { login: "reviewer1" },
           body: "Review with mixed comments",
+          bodyHTML: rendered("Review with mixed comments"),
           state: "APPROVED",
           submittedAt: "2023-01-01T00:00:00Z",
           comments: {
@@ -599,6 +964,7 @@ describe("formatReviewComments", () => {
                 id: "comment1",
                 databaseId: "200001",
                 body: "Normal review comment",
+                bodyHTML: rendered("Normal review comment"),
                 author: { login: "reviewer1" },
                 createdAt: "2023-01-01T00:00:00Z",
                 path: "src/index.ts",
@@ -609,6 +975,7 @@ describe("formatReviewComments", () => {
                 id: "comment2",
                 databaseId: "200002",
                 body: "Minimized review comment",
+                bodyHTML: rendered("Minimized review comment"),
                 author: { login: "reviewer1" },
                 createdAt: "2023-01-01T00:00:00Z",
                 path: "src/utils.ts",
@@ -619,6 +986,7 @@ describe("formatReviewComments", () => {
                 id: "comment3",
                 databaseId: "200003",
                 body: "Another normal comment",
+                bodyHTML: rendered("Another normal comment"),
                 author: { login: "reviewer1" },
                 createdAt: "2023-01-01T00:00:00Z",
                 path: "src/main.ts",
@@ -644,6 +1012,7 @@ describe("formatReviewComments", () => {
           databaseId: "300001",
           author: { login: "reviewer1" },
           body: "Review body only",
+          bodyHTML: rendered("Review body only"),
           state: "APPROVED",
           submittedAt: "2023-01-01T00:00:00Z",
           comments: {
@@ -652,6 +1021,7 @@ describe("formatReviewComments", () => {
                 id: "comment1",
                 databaseId: "200001",
                 body: "Minimized comment 1",
+                bodyHTML: rendered("Minimized comment 1"),
                 author: { login: "reviewer1" },
                 createdAt: "2023-01-01T00:00:00Z",
                 path: "src/index.ts",
@@ -662,6 +1032,7 @@ describe("formatReviewComments", () => {
                 id: "comment2",
                 databaseId: "200002",
                 body: "Minimized comment 2",
+                bodyHTML: rendered("Minimized comment 2"),
                 author: { login: "reviewer1" },
                 createdAt: "2023-01-01T00:00:00Z",
                 path: "src/utils.ts",
@@ -688,6 +1059,7 @@ describe("formatReviewComments", () => {
           databaseId: "300001",
           author: { login: "reviewer1" },
           body: "First review",
+          bodyHTML: rendered("First review"),
           state: "APPROVED",
           submittedAt: "2023-01-01T00:00:00Z",
           comments: {
@@ -696,6 +1068,7 @@ describe("formatReviewComments", () => {
                 id: "comment1",
                 databaseId: "200001",
                 body: "Good comment",
+                bodyHTML: rendered("Good comment"),
                 author: { login: "reviewer1" },
                 createdAt: "2023-01-01T00:00:00Z",
                 path: "src/index.ts",
@@ -710,6 +1083,7 @@ describe("formatReviewComments", () => {
           databaseId: "300002",
           author: { login: "reviewer2" },
           body: "Second review",
+          bodyHTML: rendered("Second review"),
           state: "COMMENTED",
           submittedAt: "2023-01-02T00:00:00Z",
           comments: {
@@ -718,6 +1092,7 @@ describe("formatReviewComments", () => {
                 id: "comment2",
                 databaseId: "200002",
                 body: "Spam comment",
+                bodyHTML: rendered("Spam comment"),
                 author: { login: "reviewer2" },
                 createdAt: "2023-01-02T00:00:00Z",
                 path: "src/utils.ts",

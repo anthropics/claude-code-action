@@ -1,33 +1,150 @@
-export function parseAllowedTools(claudeArgs: string): string[] {
-  // Match --allowedTools or --allowed-tools followed by the value
-  // Handle both quoted and unquoted values
-  // Use /g flag to find ALL occurrences, not just the first one
-  const patterns = [
-    /--(?:allowedTools|allowed-tools)\s+"([^"]+)"/g, // Double quoted
-    /--(?:allowedTools|allowed-tools)\s+'([^']+)'/g, // Single quoted
-    /--(?:allowedTools|allowed-tools)\s+([^'"\s][^\s]*)/g, // Unquoted (must not start with quote)
-  ];
+import { parse as parseShellArgs } from "shell-quote";
+import {
+  ACCUMULATE_DELIMITER,
+  escapeShellMeta,
+  parseClaudeArgsToExtraArgs,
+  unescapeShellMeta,
+} from "../../../base-action/src/parse-sdk-options";
 
+// Flags whose values make up the allowed-tools list.
+// Include both camelCase and hyphenated variants for CLI compatibility.
+const ALLOWED_TOOLS_FLAGS = new Set(["allowedTools", "allowed-tools"]);
+
+/**
+ * Strip comment lines from a shell argument string.
+ * Lines whose first non-whitespace character is `#` are removed entirely.
+ * Mirrors stripShellComments in base-action/src/parse-sdk-options.ts.
+ */
+export function stripShellComments(input: string): string {
+  return input
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("#"))
+    .join("\n");
+}
+
+/**
+ * Tokenize a claude_args string the same way base-action/src/parse-sdk-options.ts
+ * does: strip full comment lines, escape shell metacharacters so that an unquoted
+ * `Bash(gh:*)` stays one token, then run shell-quote. shell-quote returns unquoted
+ * glob patterns (e.g. `mcp__github__*`) as `{ op: "glob", pattern }` objects rather
+ * than strings, so recover their literal text.
+ */
+function tokenize(claudeArgs: string): string[] {
+  return parseShellArgs(escapeShellMeta(stripShellComments(claudeArgs)))
+    .map((token) => {
+      if (typeof token === "string") return unescapeShellMeta(token);
+      if (token && typeof token === "object" && "pattern" in token) {
+        return unescapeShellMeta((token as { pattern: string }).pattern);
+      }
+      return null;
+    })
+    .filter((token): token is string => token !== null);
+}
+
+/**
+ * Parse the list of allowed tool names from a user-provided claude_args string.
+ *
+ * This is used to decide which GitHub MCP servers to install. It MUST stay in
+ * agreement with how the actual tool list is built for the SDK in
+ * base-action/src/parse-sdk-options.ts (parseClaudeArgsToExtraArgs): otherwise a
+ * tool can be granted to Claude without its MCP server being installed, or a
+ * server can be installed for a tool that was never granted (#1357).
+ *
+ * To stay in agreement it uses the same shell-quote tokenizer and the same
+ * "an accumulating flag consumes all consecutive non-flag values" semantics,
+ * so `--allowedTools "Read" "Grep" "mcp__github__get_commit"` captures all
+ * three values, and commented-out lines are ignored.
+ */
+export function parseAllowedTools(claudeArgs: string): string[] {
+  if (!claudeArgs?.trim()) return [];
+
+  const args = tokenize(claudeArgs);
   const tools: string[] = [];
   const seen = new Set<string>();
 
-  for (const pattern of patterns) {
-    for (const match of claudeArgs.matchAll(pattern)) {
-      if (match[1]) {
-        // Don't add if the value starts with -- (another flag)
-        if (match[1].startsWith("--")) {
-          continue;
-        }
-        for (const tool of match[1].split(",")) {
-          const trimmed = tool.trim();
-          if (trimmed && !seen.has(trimmed)) {
-            seen.add(trimmed);
-            tools.push(trimmed);
-          }
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg?.startsWith("--")) continue;
+
+    const flag = arg.slice(2);
+    if (!ALLOWED_TOOLS_FLAGS.has(flag)) continue;
+
+    // Consume all consecutive non-flag values, e.g.
+    //   --allowedTools "Read" "Grep" "mcp__github__get_commit"
+    while (i + 1 < args.length && !args[i + 1]!.startsWith("--")) {
+      i++;
+      for (const tool of args[i]!.split(",")) {
+        const trimmed = tool.trim();
+        if (trimmed && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          tools.push(trimmed);
         }
       }
     }
   }
 
   return tools;
+}
+
+/**
+ * The patterns of the `Bash(...)` deny rules in a claude_args string. It reads the
+ * arguments the same way as the code that passes them to the CLI, including the
+ * `--disallowedTools=...` form, so it sees every rule the CLI receives.
+ */
+export function parseDeniedBashPatterns(claudeArgs: string): string[] {
+  const values = Object.entries(parseClaudeArgsToExtraArgs(claudeArgs)).flatMap(
+    ([key, value]) => {
+      const [flag, inlineValue] = key.split(/=(.*)/s);
+      return flag === "disallowedTools" || flag === "disallowed-tools"
+        ? [inlineValue ?? "", value ?? ""]
+        : [];
+    },
+  );
+  const patterns = values.flatMap((value) => [
+    // Whole rules, whose own text can hold parentheses: Bash(git add "app/(auth)/*").
+    ...value
+      .split(ACCUMULATE_DELIMITER)
+      .flatMap((part) => part.match(RULE) ?? [])
+      .flatMap((rule) => rule.trim().match(/^Bash\((.*)\)$/)?.[1] ?? []),
+    // Also whatever looks like a rule, so that one the CLI can't read still denies.
+    ...[...value.matchAll(/Bash\(([^)]*)\)/g)].map((match) => match[1]!),
+  ]);
+  return [...new Set(patterns)];
+}
+
+/**
+ * One rule in a list. Like the CLI, it ends at a comma or space outside parentheses,
+ * where any `)` ends the parentheses.
+ */
+const RULE = /(?:\([^)]*\)?|[^ ,(])+/g;
+
+/**
+ * The deny rules a wrapper needs so a workflow's rules for the command it runs still
+ * apply: all of it for a rule that covers every use, otherwise each narrower form, so
+ * `git add -A:*` becomes `<wrapper> -A:*`.
+ */
+export function wrapperDenyRules(
+  patterns: string[],
+  command: string,
+  wrapper: string,
+): string[] {
+  if (deniesCommand(patterns, command)) return [`Bash(${wrapper}:*)`];
+  return patterns
+    .filter((pattern) => pattern.startsWith(`${command} `))
+    .map((pattern) => `Bash(${wrapper}${pattern.slice(command.length)})`);
+}
+
+/**
+ * Whether a Bash deny pattern covers every use of a command. Narrower patterns,
+ * such as `git commit --amend:*`, don't count.
+ */
+export function deniesCommand(patterns: string[], command: string): boolean {
+  return patterns.some((pattern) => {
+    const escape = (text: string) => text.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+    const toRegex = (glob: string) => glob.split("*").map(escape).join(".*");
+    const source = pattern.endsWith(":*")
+      ? `${toRegex(pattern.slice(0, -2))}( .*)?`
+      : toRegex(pattern);
+    return new RegExp(`^${source}$`, "s").test(`${command} \0`);
+  });
 }

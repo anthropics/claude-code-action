@@ -55,7 +55,7 @@ export const createMockContext = (
     payload: {} as any,
     entityNumber: 1,
     isPR: false,
-    inputs: defaultInputs,
+    inputs: { ...defaultInputs },
   };
 
   const mergedInputs = overrides.inputs
@@ -65,7 +65,7 @@ export const createMockContext = (
         includeCommentsByActor: overrides.inputs.includeCommentsByActor ?? "",
         excludeCommentsByActor: overrides.inputs.excludeCommentsByActor ?? "",
       }
-    : defaultInputs;
+    : { ...defaultInputs };
 
   return { ...baseContext, ...overrides, inputs: mergedInputs };
 };
@@ -84,7 +84,7 @@ export const createMockAutomationContext = (
     repository: defaultRepository,
     actor: "test-actor",
     payload: {} as any,
-    inputs: defaultInputs,
+    inputs: { ...defaultInputs },
   };
 
   const mergedInputs = overrides.inputs
@@ -123,7 +123,7 @@ export const mockRepositoryDispatchContext: AutomationContext = {
       login: "automation-user",
     },
   } as RepositoryDispatchEvent,
-  inputs: defaultInputs,
+  inputs: { ...defaultInputs },
 };
 
 export const mockIssueOpenedContext: ParsedGitHubContext = {
@@ -140,7 +140,7 @@ export const mockIssueOpenedContext: ParsedGitHubContext = {
       body: "## Description\n\nThe application crashes immediately after launching.\n\n## Steps to reproduce\n\n1. Install the app\n2. Launch it\n3. See crash\n\n/claude please help me fix this",
       assignee: null,
       created_at: "2024-01-15T10:30:00Z",
-      updated_at: "2024-01-15T10:30:00Z",
+      updated_at: "2024-01-15T10:35:00Z",
       html_url: "https://github.com/test-owner/test-repo/issues/42",
       user: {
         login: "john-doe",
@@ -158,7 +158,7 @@ export const mockIssueOpenedContext: ParsedGitHubContext = {
   } as IssuesEvent,
   entityNumber: 42,
   isPR: false,
-  inputs: defaultInputs,
+  inputs: { ...defaultInputs },
 };
 
 export const mockIssueAssignedContext: ParsedGitHubContext = {
@@ -191,6 +191,8 @@ export const mockIssueAssignedContext: ParsedGitHubContext = {
         avatar_url: "https://avatars.githubusercontent.com/u/11111",
         html_url: "https://github.com/claude-bot",
       },
+      created_at: "2024-01-15T09:00:00Z",
+      updated_at: "2024-01-15T11:00:00Z",
     },
     repository: {
       name: "test-repo",
@@ -225,6 +227,8 @@ export const mockIssueLabeledContext: ParsedGitHubContext = {
         html_url: "https://github.com/alice-wonder",
       },
       assignee: null,
+      created_at: "2024-01-15T09:30:00Z",
+      updated_at: "2024-01-15T11:30:00Z",
     },
     label: {
       id: 987654321,
@@ -333,7 +337,7 @@ export const mockPullRequestCommentContext: ParsedGitHubContext = {
   } as IssueCommentEvent,
   entityNumber: 789,
   isPR: true,
-  inputs: defaultInputs,
+  inputs: { ...defaultInputs },
 };
 
 export const mockPullRequestOpenedContext: ParsedGitHubContext = {
@@ -355,6 +359,8 @@ export const mockPullRequestOpenedContext: ParsedGitHubContext = {
         avatar_url: "https://avatars.githubusercontent.com/u/55555",
         html_url: "https://github.com/feature-developer",
       },
+      created_at: "2024-01-15T14:00:00Z",
+      updated_at: "2024-01-15T14:05:00Z",
     },
     repository: {
       name: "test-repo",
@@ -367,7 +373,7 @@ export const mockPullRequestOpenedContext: ParsedGitHubContext = {
   } as PullRequestEvent,
   entityNumber: 456,
   isPR: true,
-  inputs: defaultInputs,
+  inputs: { ...defaultInputs },
 };
 
 export const mockPullRequestReviewContext: ParsedGitHubContext = {
@@ -512,5 +518,5 @@ export const mockPullRequestReviewCommentContext: ParsedGitHubContext = {
   } as PullRequestReviewCommentEvent,
   entityNumber: 999,
   isPR: true,
-  inputs: defaultInputs,
+  inputs: { ...defaultInputs },
 };

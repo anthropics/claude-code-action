@@ -1,5 +1,5 @@
 import * as core from "@actions/core";
-import { readFile, writeFile, access } from "fs/promises";
+import { readFile, access } from "fs/promises";
 import { dirname, join } from "path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type {
@@ -8,6 +8,7 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ParsedSdkOptions } from "./parse-sdk-options";
+import { writeExecutionFile } from "./execution-file";
 
 export type ClaudeRunResult = {
   executionFile?: string;
@@ -15,8 +16,6 @@ export type ClaudeRunResult = {
   conclusion: "success" | "failure";
   structuredOutput?: string;
 };
-
-const EXECUTION_FILE = `${process.env.RUNNER_TEMP}/claude-execution-output.json`;
 
 /** Filename for the user request file, written by prompt generation */
 const USER_REQUEST_FILENAME = "claude-user-request.txt";
@@ -37,11 +36,14 @@ async function fileExists(path: string): Promise<boolean> {
  * Creates a prompt configuration for the SDK.
  * If a user request file exists alongside the prompt file, returns a multi-block
  * SDKUserMessage that enables slash command processing in the CLI.
- * Otherwise, returns the prompt as a simple string.
+ * Otherwise, returns the prompt as a simple string, or as a single-block message
+ * when the session has to take control requests. Those need its input open, and
+ * the SDK closes it once the prompt ends, so the prompt then waits for holdOpenUntil.
  */
 async function createPromptConfig(
   promptPath: string,
   showFullOutput: boolean,
+  holdOpenUntil?: Promise<void>,
 ): Promise<string | AsyncIterable<SDKUserMessage>> {
   const promptContent = await readFile(promptPath, "utf-8");
 
@@ -51,7 +53,19 @@ async function createPromptConfig(
 
   if (!hasUserRequest) {
     // No user request file - use simple string prompt
-    return promptContent;
+    if (!holdOpenUntil) return promptContent;
+    return (async function* (): AsyncGenerator<SDKUserMessage> {
+      yield {
+        type: "user",
+        session_id: "",
+        message: {
+          role: "user",
+          content: [{ type: "text", text: promptContent }],
+        },
+        parent_tool_use_id: null,
+      };
+      await holdOpenUntil;
+    })();
   }
 
   // User request file exists - create multi-block message
@@ -78,9 +92,39 @@ async function createPromptConfig(
       },
       parent_tool_use_id: null,
     };
+    await holdOpenUntil;
   }
 
   return createMultiBlockMessage();
+}
+
+type ModelUsageSummary = Record<
+  string,
+  {
+    contextWindow: number;
+    maxOutputTokens: number;
+  }
+>;
+
+/**
+ * Keep resolved model limits visible without exposing token usage or cost details.
+ */
+function sanitizeModelUsage(
+  modelUsage: SDKResultMessage["modelUsage"] | undefined,
+): ModelUsageSummary | undefined {
+  if (!modelUsage) {
+    return undefined;
+  }
+
+  return Object.fromEntries(
+    Object.entries(modelUsage).map(([model, usage]) => [
+      model,
+      {
+        contextWindow: usage.contextWindow,
+        maxOutputTokens: usage.maxOutputTokens,
+      },
+    ]),
+  );
 }
 
 /**
@@ -120,6 +164,7 @@ function sanitizeSdkOutput(
         num_turns: resultMsg.num_turns,
         total_cost_usd: resultMsg.total_cost_usd,
         permission_denials_count: resultMsg.permission_denials?.length ?? 0,
+        modelUsage: sanitizeModelUsage(resultMsg.modelUsage),
       },
       null,
       2,
@@ -135,10 +180,23 @@ function sanitizeSdkOutput(
  */
 export async function runClaudeWithSdk(
   promptPath: string,
-  { sdkOptions, showFullOutput, hasJsonSchema }: ParsedSdkOptions,
+  {
+    sdkOptions,
+    showFullOutput,
+    hasJsonSchema,
+    fallbackPermissionMode,
+  }: ParsedSdkOptions,
 ): Promise<ClaudeRunResult> {
   // Create prompt configuration - may be a string or multi-block message
-  const prompt = await createPromptConfig(promptPath, showFullOutput);
+  let releasePrompt = () => {};
+  const promptHeldOpen = new Promise<void>((resolve) => {
+    releasePrompt = resolve;
+  });
+  const prompt = await createPromptConfig(
+    promptPath,
+    showFullOutput,
+    fallbackPermissionMode ? promptHeldOpen : undefined,
+  );
 
   if (!showFullOutput) {
     console.log(
@@ -158,8 +216,26 @@ export async function runClaudeWithSdk(
   let resultMessage: SDKResultMessage | undefined;
 
   try {
-    for await (const message of query({ prompt, options: sdkOptions })) {
+    const session = query({ prompt, options: sdkOptions });
+    for await (const message of session) {
       messages.push(message);
+
+      if (message.type === "system" && message.subtype === "init") {
+        // A session that can't use auto mode starts in Manual without an error.
+        if (fallbackPermissionMode && message.permissionMode === "default") {
+          core.warning(
+            `Auto mode is not available for this run, for example because of its model. Using ${fallbackPermissionMode} instead.`,
+          );
+          try {
+            await session.setPermissionMode(fallbackPermissionMode);
+          } catch {
+            core.warning(
+              `Could not switch to ${fallbackPermissionMode}, so tool calls that need permission will be denied.`,
+            );
+          }
+        }
+        releasePrompt();
+      }
 
       const sanitized = sanitizeSdkOutput(message, showFullOutput);
       if (sanitized) {
@@ -168,24 +244,33 @@ export async function runClaudeWithSdk(
 
       if (message.type === "result") {
         resultMessage = message as SDKResultMessage;
+        // The SDK's query() iterator should close itself after the
+        // result message, but in some workflow contexts (notably
+        // pull_request-triggered runs) it stays open indefinitely and
+        // the for-await hangs until the workflow's timeout-minutes
+        // kills the job. This causes the action to "succeed" inside
+        // Claude (verdict posted, $cost recorded) but be reported as
+        // cancelled with no execution-output.json written. Break
+        // explicitly: by SDK contract no further messages follow a
+        // result, so the break is safe.
+        break;
       }
     }
   } catch (error) {
     console.error("SDK execution error:", error);
+    await writeExecutionFile(messages);
     throw new Error(`SDK execution error: ${error}`);
+  } finally {
+    releasePrompt();
   }
 
   const result: ClaudeRunResult = {
     conclusion: "failure",
   };
 
-  // Write execution file
-  try {
-    await writeFile(EXECUTION_FILE, JSON.stringify(messages, null, 2));
-    console.log(`Log saved to ${EXECUTION_FILE}`);
-    result.executionFile = EXECUTION_FILE;
-  } catch (error) {
-    core.warning(`Failed to write execution file: ${error}`);
+  const executionFile = await writeExecutionFile(messages);
+  if (executionFile) {
+    result.executionFile = executionFile;
   }
 
   // Extract session_id from system.init message
@@ -202,7 +287,21 @@ export async function runClaudeWithSdk(
     throw new Error("No result message received from Claude");
   }
 
-  const isSuccess = resultMessage.subtype === "success";
+  if (
+    resultMessage.subtype === "success" &&
+    !resultMessage.is_error &&
+    sdkOptions.maxTurns !== undefined &&
+    resultMessage.num_turns > sdkOptions.maxTurns
+  ) {
+    const message = `Claude reported a successful result after ${resultMessage.num_turns} turns, exceeding the configured maximum of ${sdkOptions.maxTurns}`;
+    core.error(message);
+    throw new Error(message);
+  }
+
+  // subtype "success" with is_error:true means the run errored without producing
+  // a real result — treat it as failure so CI does not show a misleading green check.
+  const isSuccess =
+    resultMessage.subtype === "success" && !resultMessage.is_error;
   result.conclusion = isSuccess ? "success" : "failure";
 
   // Handle structured output
@@ -228,14 +327,21 @@ export async function runClaudeWithSdk(
   }
 
   if (!isSuccess) {
+    if (resultMessage.subtype === "success" && resultMessage.is_error) {
+      core.error(
+        "Claude result reported subtype success with is_error:true (run did not complete successfully)",
+      );
+    }
     if ("errors" in resultMessage && resultMessage.errors) {
       core.error(`Execution failed: ${resultMessage.errors.join(", ")}`);
     }
     throw new Error(
       `Claude execution failed: ${
-        "errors" in resultMessage && resultMessage.errors
-          ? resultMessage.errors.join(", ")
-          : "unknown error"
+        resultMessage.subtype === "success" && resultMessage.is_error
+          ? "result is_error:true"
+          : "errors" in resultMessage && resultMessage.errors
+            ? resultMessage.errors.join(", ")
+            : "unknown error"
       }`,
     );
   }

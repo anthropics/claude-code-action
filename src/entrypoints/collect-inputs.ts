@@ -1,3 +1,12 @@
+/** For an input that has no environment variable of its own. */
+export function getActionInput(name: string): string | undefined {
+  try {
+    return JSON.parse(process.env.ALL_INPUTS ?? "{}")[name] || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function collectActionInputsPresence(): string {
   const inputDefaults: Record<string, string> = {
     trigger_phrase: "@claude",
@@ -6,6 +15,8 @@ export function collectActionInputsPresence(): string {
     base_branch: "",
     branch_prefix: "claude/",
     allowed_bots: "",
+    allow_fork_prs: "false",
+    restrict_untrusted_prs: "true",
     mode: "tag",
     model: "",
     anthropic_model: "",
@@ -20,6 +31,11 @@ export function collectActionInputsPresence(): string {
     settings: "",
     anthropic_api_key: "",
     claude_code_oauth_token: "",
+    anthropic_federation_rule_id: "",
+    anthropic_organization_id: "",
+    anthropic_service_account_id: "",
+    anthropic_workspace_id: "",
+    anthropic_oidc_audience: "",
     github_token: "",
     max_turns: "",
     use_sticky_comment: "false",

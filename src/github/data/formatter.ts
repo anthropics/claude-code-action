@@ -6,7 +6,38 @@ import type {
   GitHubReview,
 } from "../types";
 import type { GitHubFileWithSHA } from "./fetcher";
-import { sanitizeContent } from "../utils/sanitizer";
+import {
+  redactGitHubTokens,
+  sanitizeContent,
+  stripInvisibleCharacters,
+} from "../utils/sanitizer";
+import { githubHtmlToText } from "../utils/html-to-text";
+
+// Text for the prompt from what GitHub displays. Without GitHub's rendering,
+// the text is left out, because raw Markdown isn't what people see.
+export function displayedText(
+  body: string,
+  html: string | undefined,
+  imageUrlMap?: Map<string, string>,
+): string {
+  if (html === undefined) {
+    if (!body.trim()) return "";
+    console.warn(
+      "Left some text out of the prompt because GitHub's rendering of it wasn't available",
+    );
+    return "(text left out because GitHub's rendering of it wasn't available)";
+  }
+  // sanitizeContent isn't used here because its Markdown and HTML strippers
+  // would cut text that GitHub displays.
+  return redactGitHubTokens(
+    stripInvisibleCharacters(githubHtmlToText(html, imageUrlMap)),
+  );
+}
+
+function formatLabels(labelNodes: Array<{ name: string }>): string {
+  if (labelNodes.length === 0) return "none";
+  return labelNodes.map((l) => l.name).join(", ");
+}
 
 export function formatContext(
   contextData: GitHubPullRequest | GitHubIssue,
@@ -16,35 +47,41 @@ export function formatContext(
     const prData = contextData as GitHubPullRequest;
     const sanitizedTitle = sanitizeContent(prData.title);
     return `PR Title: ${sanitizedTitle}
-PR Author: ${prData.author.login}
+PR Author: ${prData.author?.login ?? "ghost"}
 PR Branch: ${prData.headRefName} -> ${prData.baseRefName}
 PR State: ${prData.state}
+PR Labels: ${formatLabels(prData.labels.nodes)}
 PR Additions: ${prData.additions}
 PR Deletions: ${prData.deletions}
 Total Commits: ${prData.commits.totalCount}
-Changed Files: ${prData.files.nodes.length} files`;
+Changed Files: ${prData.files ? `${prData.files.nodes.length} files` : "unknown (file list unavailable)"}`;
   } else {
     const issueData = contextData as GitHubIssue;
     const sanitizedTitle = sanitizeContent(issueData.title);
     return `Issue Title: ${sanitizedTitle}
-Issue Author: ${issueData.author.login}
-Issue State: ${issueData.state}`;
+Issue Author: ${issueData.author?.login ?? "ghost"}
+Issue State: ${issueData.state}
+Issue Labels: ${formatLabels(issueData.labels.nodes)}`;
   }
 }
 
 export function formatBody(
   body: string,
   imageUrlMap: Map<string, string>,
+  bodyHTML?: string,
 ): string {
-  let processedBody = body;
+  return displayedText(body, bodyHTML, imageUrlMap);
+}
 
+// A body as its author typed it.
+export function formatTypedBody(
+  body: string,
+  imageUrlMap: Map<string, string>,
+): string {
   for (const [originalUrl, localPath] of imageUrlMap) {
-    processedBody = processedBody.replaceAll(originalUrl, localPath);
+    body = body.replaceAll(originalUrl, localPath);
   }
-
-  processedBody = sanitizeContent(processedBody);
-
-  return processedBody;
+  return sanitizeContent(body);
 }
 
 export function formatComments(
@@ -54,17 +91,8 @@ export function formatComments(
   return comments
     .filter((comment) => !comment.isMinimized)
     .map((comment) => {
-      let body = comment.body;
-
-      if (imageUrlMap && body) {
-        for (const [originalUrl, localPath] of imageUrlMap) {
-          body = body.replaceAll(originalUrl, localPath);
-        }
-      }
-
-      body = sanitizeContent(body);
-
-      return `[${comment.author.login} at ${comment.createdAt}]: ${body}`;
+      const body = displayedText(comment.body, comment.bodyHTML, imageUrlMap);
+      return `[${comment.author?.login ?? "ghost"} at ${comment.createdAt}]: ${body}`;
     })
     .join("\n\n");
 }
@@ -78,19 +106,10 @@ export function formatReviewComments(
   }
 
   const formattedReviews = reviewData.nodes.map((review) => {
-    let reviewOutput = `[Review by ${review.author.login} at ${review.submittedAt}]: ${review.state}`;
+    let reviewOutput = `[Review by ${review.author?.login ?? "ghost"} at ${review.submittedAt}]: ${review.state}`;
 
     if (review.body && review.body.trim()) {
-      let body = review.body;
-
-      if (imageUrlMap) {
-        for (const [originalUrl, localPath] of imageUrlMap) {
-          body = body.replaceAll(originalUrl, localPath);
-        }
-      }
-
-      const sanitizedBody = sanitizeContent(body);
-      reviewOutput += `\n${sanitizedBody}`;
+      reviewOutput += `\n${displayedText(review.body, review.bodyHTML, imageUrlMap)}`;
     }
 
     if (
@@ -101,17 +120,22 @@ export function formatReviewComments(
       const comments = review.comments.nodes
         .filter((comment) => !comment.isMinimized)
         .map((comment) => {
-          let body = comment.body;
+          const body = displayedText(
+            comment.body,
+            comment.bodyHTML,
+            imageUrlMap,
+          );
 
-          if (imageUrlMap) {
-            for (const [originalUrl, localPath] of imageUrlMap) {
-              body = body.replaceAll(originalUrl, localPath);
-            }
+          let formatted = `  [Comment on ${comment.path}:${comment.line || "?"}]: ${body}`;
+
+          // The diff hunk is the code the comment was left on. Without it the
+          // comment arrives without the context it was written against.
+          if (comment.diffHunk) {
+            const diffHunk = sanitizeContent(comment.diffHunk);
+            formatted += `\n  Diff context:\n\`\`\`diff\n${diffHunk}\n\`\`\``;
           }
 
-          body = sanitizeContent(body);
-
-          return `  [Comment on ${comment.path}:${comment.line || "?"}]: ${body}`;
+          return formatted;
         })
         .join("\n");
       if (comments) {
