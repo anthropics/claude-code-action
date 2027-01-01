@@ -88,6 +88,20 @@ describe("getUntrustedPrDisallowedTools", () => {
     expect(calls).toEqual([]);
   });
 
+  test("returns a copy that callers can mutate safely", async () => {
+    const { octokit } = octokitWithPermission("read");
+    const first = await getUntrustedPrDisallowedTools(
+      octokit,
+      mockPullRequestOpenedContext,
+    );
+    first.pop();
+    const second = await getUntrustedPrDisallowedTools(
+      octokit,
+      mockPullRequestOpenedContext,
+    );
+    expect(second).toEqual(UNTRUSTED_PR_DISALLOWED_TOOLS);
+  });
+
   test.each(["admin", "write"])(
     "does not restrict a PR whose author has %s access",
     async (permission) => {
