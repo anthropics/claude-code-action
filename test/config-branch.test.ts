@@ -140,6 +140,12 @@ describe("in a shallow checkout of the default branch", () => {
   let originalCwd: string;
   let dir: string;
   let head: string;
+  const saved = new Map(
+    ["ALLOW_FORK_PRS", "GIT_EXTERNAL_DIFF", "HOME"].map((name) => [
+      name,
+      process.env[name],
+    ]),
+  );
   const git = (cwd: string, ...args: string[]) =>
     execFileSync(
       "git",
@@ -173,16 +179,24 @@ describe("in a shallow checkout of the default branch", () => {
     git(checkout, "fetch", "--depth=1", "origin", "trunk");
     git(checkout, "checkout", "-B", "trunk", "origin/trunk");
     process.chdir(checkout);
+    process.env.ALLOW_FORK_PRS = "true";
+    // The git config of whoever runs the tests must not count.
+    process.env.HOME = dir;
+    delete process.env.GIT_EXTERNAL_DIFF;
   });
 
   afterEach(() => {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     process.chdir(originalCwd);
     rmSync(dir, { recursive: true, force: true });
   });
 
   const checkOutPullRequest = (
     isCrossRepository: boolean,
-    skipLfsDownloads = false,
+    isUntrustedPr = false,
   ) =>
     setupBranch(
       {} as any,
@@ -198,7 +212,7 @@ describe("in a shallow checkout of the default branch", () => {
       } as any,
       mockPullRequestCommentContext,
       undefined,
-      skipLfsDownloads,
+      isUntrustedPr,
     );
 
   test("setupBranch says whether it checked out a fork", async () => {
@@ -212,7 +226,11 @@ describe("in a shallow checkout of the default branch", () => {
       const before = process.env.GIT_LFS_SKIP_SMUDGE;
       delete process.env.GIT_LFS_SKIP_SMUDGE;
       try {
-        git(".", "config", "filter.show.smudge", 'echo "$GIT_LFS_SKIP_SMUDGE"');
+        const script = join(dir, "show");
+        writeFileSync(script, '#!/bin/sh\necho "$GIT_LFS_SKIP_SMUDGE"\n', {
+          mode: 0o755,
+        });
+        git(".", "config", "filter.show.smudge", script);
         writeFileSync(".git/info/attributes", "change.txt filter=show\n");
         await checkOutPullRequest(true, skip);
         expect(readFileSync("change.txt", "utf8").trim()).toBe(skip ? "1" : "");
@@ -222,6 +240,16 @@ describe("in a shallow checkout of the default branch", () => {
       }
     },
   );
+
+  test("setupBranch checks git's programs before an untrusted checkout", async () => {
+    git(".", "config", "filter.x.smudge", "./filter");
+    const before = git(".", "rev-parse", "HEAD");
+    await expect(checkOutPullRequest(true, true)).rejects.toThrow(
+      "(filter.x.smudge)",
+    );
+    expect(git(".", "rev-parse", "HEAD")).toBe(before);
+    expect((await checkOutPullRequest(true)).isFork).toBe(true);
+  });
 
   test("the base can still be compared after restoring from another branch", async () => {
     await checkOutPullRequest(true);
@@ -313,7 +341,7 @@ describe("in a shallow checkout whose history contains the config branch", () =>
   );
 });
 
-test("run.ts restores both kinds of config from the chosen branch", () => {
+test("run.ts restores every kind of config from the chosen branch", () => {
   const source = readFileSync(
     join(import.meta.dir, "../src/entrypoints/run.ts"),
     "utf8",
@@ -327,5 +355,8 @@ test("run.ts restores both kinds of config from the chosen branch", () => {
   expect(source).toContain("restoreHeadHistory?.();");
   expect(source).toContain("pinRestoredPaths(restoredConfigPaths)");
   expect(source).toContain("restoreToolConfigFromBase(configBranch)");
+  expect(source.replace(/\s+/g, " ")).toContain(
+    "restoreConfigPathsFromBase( configBranch, namedConfigPaths(prepareResult.claudeArgs), )",
+  );
   expect(source).toContain("fetchBranch(restoreBase)");
 });

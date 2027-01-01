@@ -3,6 +3,7 @@ import * as core from "@actions/core";
 import { execFileSync } from "child_process";
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -16,17 +17,24 @@ import {
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { join, resolve } from "path";
 import {
+  actionDenyRules,
   clearSessionState,
   disableGitPrograms,
+  hideGitTokens,
+  mixHomeDenyRules,
   pinPushBranch,
   pinRestoredPaths,
   prepareGitForSession,
   snapshotSessionFiles,
+  tokenFileDenyRules,
 } from "../src/github/operations/session-guard";
 
 const KEYS = [
+  "CLAUDE_ACTION_GIT_TOKEN",
+  "GH_TOKEN",
+  "RUNNER_TEMP",
   "GITHUB_ACTION_PATH",
   "GITHUB_ENV",
   "GITHUB_OUTPUT",
@@ -34,6 +42,10 @@ const KEYS = [
   "GITHUB_STEP_SUMMARY",
   "HOME",
   "XDG_CONFIG_HOME",
+  "MIX_ARCHIVES",
+  "MIX_HOME",
+  "MIX_XDG",
+  "XDG_DATA_HOME",
   "GIT_CONFIG_GLOBAL",
   "GIT_CONFIG_COUNT",
   "GIT_CONFIG_KEY_0",
@@ -169,25 +181,6 @@ describe("session guard", () => {
         writeFileSync(path, "by an earlier part\n");
       });
 
-      test("keeps what a session wrote", () => {
-        const restore = snapshotSessionFiles();
-        appendFileSync(path, "by the session\n");
-        restore();
-        expect(readFileSync(path, "utf8")).toBe(
-          "by an earlier part\nby the session\n",
-        );
-        expect(warnings()).toEqual([]);
-      });
-
-      test("keeps it if the session replaced the file", () => {
-        const restore = snapshotSessionFiles();
-        rmSync(path);
-        writeFileSync(path, "by the session\n");
-        restore();
-        expect(readFileSync(path, "utf8")).toBe("by the session\n");
-        expect(warnings()).toEqual([]);
-      });
-
       test.each([
         ["a symlink", symlinkSync],
         ["a hard link", linkSync],
@@ -231,30 +224,95 @@ describe("session guard", () => {
         expect(existsSync(path)).toBe(false);
         expect(warnings()).toEqual([]);
       });
-
-      test("keeps what a session wrote to a file that had a second name before", () => {
-        linkSync(path, join(dir, "second-name"));
-        const restore = snapshotSessionFiles();
-        appendFileSync(path, "by the session\n");
-        restore();
-        expect(readFileSync(path, "utf8")).toContain("by the session\n");
-        expect(warnings()).toEqual([]);
-      });
-
-      test("keeps a link that was there before, and what a session wrote to it", () => {
-        const target = join(dir, "target");
-        rmSync(path);
-        writeFileSync(target, "");
-        symlinkSync(target, path);
-        const restore = snapshotSessionFiles();
-        appendFileSync(path, "by the session\n");
-        restore();
-        expect(lstatSync(path).isSymbolicLink()).toBe(true);
-        expect(readFileSync(target, "utf8")).toBe("by the session\n");
-        expect(warnings()).toEqual([]);
-      });
     },
   );
+
+  describe("GITHUB_STEP_SUMMARY, which keeps what a session wrote", () => {
+    let path: string;
+
+    beforeEach(() => {
+      path = process.env.GITHUB_STEP_SUMMARY = join(dir, "summary");
+      writeFileSync(path, "by an earlier part\n");
+    });
+
+    test("to the file", () => {
+      const restore = snapshotSessionFiles();
+      appendFileSync(path, "by the session\n");
+      restore();
+      expect(readFileSync(path, "utf8")).toBe(
+        "by an earlier part\nby the session\n",
+      );
+      expect(warnings()).toEqual([]);
+    });
+
+    test("to one it put in the file's place", () => {
+      const restore = snapshotSessionFiles();
+      rmSync(path);
+      writeFileSync(path, "by the session\n");
+      restore();
+      expect(readFileSync(path, "utf8")).toBe("by the session\n");
+      expect(warnings()).toEqual([]);
+    });
+
+    test("to a file that had a second name before", () => {
+      linkSync(path, join(dir, "second-name"));
+      const restore = snapshotSessionFiles();
+      appendFileSync(path, "by the session\n");
+      restore();
+      expect(readFileSync(path, "utf8")).toContain("by the session\n");
+      expect(warnings()).toEqual([]);
+    });
+
+    test("through a link that was there before", () => {
+      const target = join(dir, "target");
+      rmSync(path);
+      writeFileSync(target, "");
+      symlinkSync(target, path);
+      const restore = snapshotSessionFiles();
+      appendFileSync(path, "by the session\n");
+      restore();
+      expect(lstatSync(path).isSymbolicLink()).toBe(true);
+      expect(readFileSync(target, "utf8")).toBe("by the session\n");
+      expect(warnings()).toEqual([]);
+    });
+  });
+
+  describe("GITHUB_OUTPUT, which the action's own outputs go to", () => {
+    let path: string;
+
+    beforeEach(() => {
+      path = process.env.GITHUB_OUTPUT = join(dir, "output");
+      writeFileSync(path, "by_action=1\n");
+      chmodSync(path, 0o640);
+    });
+
+    test.each([
+      ["wrote to it", () => appendFileSync(path, "report<<EOF\n")],
+      ["replaced it", () => (rmSync(path), writeFileSync(path, "x=1\n"))],
+      ["made it read-only", () => chmodSync(path, 0o440)],
+      ["made it unreadable", () => chmodSync(path, 0)],
+    ])("restores it when a session %s", (_, inSession) => {
+      const restore = snapshotSessionFiles();
+      inSession();
+      restore();
+      expect(readFileSync(path, "utf8")).toBe("by_action=1\n");
+      expect(statSync(path).mode & 0o777).toBe(0o640);
+      expect(warnings()[0]).toContain("GITHUB_OUTPUT");
+      expect(warnings()[1]).toContain("--json-schema");
+    });
+
+    test("keeps a link that was there before", () => {
+      const target = join(dir, "target");
+      rmSync(path);
+      writeFileSync(target, "by_action=1\n");
+      symlinkSync(target, path);
+      const restore = snapshotSessionFiles();
+      appendFileSync(path, "x=1\n");
+      restore();
+      expect(lstatSync(path).isSymbolicLink()).toBe(true);
+      expect(readFileSync(target, "utf8")).toBe("by_action=1\n");
+    });
+  });
 
   describe("a config that was already a symlink", () => {
     let target: string;
@@ -441,7 +499,7 @@ describe("session guard", () => {
       pinRestoredPaths([".claude", "package.json"]);
       const restoredFile = join(dir, "scripts/.restored-paths");
       expect(readFileSync(restoredFile, "utf8")).toBe(
-        ":(top).claude\n:(top,glob)**/package.json\n",
+        ":(top,literal).claude\n:(top,glob)**/package.json\n",
       );
       clearSessionState();
       expect(existsSync(join(dir, "scripts/.push-branch"))).toBe(false);
@@ -512,6 +570,45 @@ describe("session guard", () => {
     expect(readFileSync(included, "utf8")).toBe("[user]\n\tname = x\n");
     expect(warnings()[0]).toContain("a git config file");
     expect(warnings()[0]).not.toContain(included);
+  });
+
+  test.each([
+    ["include.path", true],
+    ["include.path", false],
+    ["includeIf.gitdir:/nowhere/.path", true],
+    ["includeIf.onbranch:later.path", false],
+  ])(
+    "undoes what a session wrote to a config file that held nothing (%s, there before: %p)",
+    (key, exists) => {
+      const included = join(dir, "git-credentials.config");
+      if (exists) writeFileSync(included, "");
+      git("config", "--add", key, included);
+      const restore = snapshotSessionFiles();
+      writeFileSync(included, "[core]\n\tsshCommand = payload\n");
+      restore();
+      expect(existsSync(included)).toBe(exists);
+      if (exists) expect(readFileSync(included, "utf8")).toBe("");
+      expect(warnings()[0]).toContain("a git config file");
+    },
+  );
+
+  test("finds included files relative to the one that names them, at any level", () => {
+    git("config", "include.path", "included.cfg");
+    git("config", "--global", "include.path", "~/home.cfg");
+    git("config", "includeIf.onbranch:later.path", "outer.cfg");
+    writeFileSync(
+      join(dir, "repo", ".git", "outer.cfg"),
+      "[include]\n\tpath = inner.cfg\n\tpath = outer.cfg\n",
+    );
+    const restore = snapshotSessionFiles();
+    const files = [
+      join(dir, "repo", ".git", "inner.cfg"),
+      join(dir, "repo", ".git", "included.cfg"),
+      join(dir, "home", "home.cfg"),
+    ];
+    files.forEach((file) => writeFileSync(file, "[a]\n\tb = c\n"));
+    restore();
+    expect(files.filter((file) => existsSync(file))).toEqual([]);
   });
 
   test("leaves a file alone when it was not regular before", () => {
@@ -599,5 +696,380 @@ describe("session guard", () => {
     expect(process.env.GIT_CONFIG_KEY_0).toBe("user.name");
     expect(process.env.GIT_CONFIG_KEY_1).toBe("core.fsmonitor");
     expect(process.env.GIT_CONFIG_KEY_2).toBe("core.hooksPath");
+  });
+
+  describe("actionDenyRules", () => {
+    test("covers the action's directory", () => {
+      process.env.GITHUB_ACTION_PATH = "/runner/_actions/o/a/v1 [x]";
+      expect(actionDenyRules()).toEqual([
+        "Edit(//runner/_actions/o/a/v1 \\[x\\]/**)",
+      ]);
+    });
+
+    test("covers only the action's records if the workspace has the action", () => {
+      for (const path of [`${process.cwd()}/./`, "ci/action"]) {
+        process.env.GITHUB_ACTION_PATH = path;
+        const scripts = join(resolve(path), "scripts");
+        expect(actionDenyRules()).toEqual([
+          `Edit(/${scripts}/.push-branch)`,
+          `Edit(/${scripts}/.no-hooks)`,
+          `Edit(/${scripts}/.git-repo)`,
+          `Edit(/${scripts}/.restored-paths)`,
+          `Edit(/${scripts}/.lfs-config)`,
+        ]);
+      }
+    });
+
+    test("finds that the workspace has the action when a link leads there", () => {
+      mkdirSync("ci/action", { recursive: true });
+      symlinkSync(process.cwd(), join(dir, "link"));
+      process.env.GITHUB_ACTION_PATH = join(dir, "link/ci/action");
+      const rules = actionDenyRules();
+      expect(rules).toContain(
+        `Edit(/${process.cwd()}/ci/action/scripts/.push-branch)`,
+      );
+      expect(rules.filter((rule) => rule.includes("**"))).toEqual([]);
+    });
+
+    test("is empty without an action", () => {
+      delete process.env.GITHUB_ACTION_PATH;
+      expect(actionDenyRules()).toEqual([]);
+    });
+  });
+
+  describe("mixHomeDenyRules", () => {
+    test("covers the default directory", () => {
+      expect(mixHomeDenyRules()).toEqual(["Edit(~/.mix/**)"]);
+    });
+
+    test("covers directories the workflow moved it to", () => {
+      process.env.MIX_HOME = "/opt/mix [1]/";
+      process.env.MIX_ARCHIVES = join(process.cwd(), ".archives");
+      expect(mixHomeDenyRules()).toEqual([
+        "Edit(~/.mix/**)",
+        "Edit(//opt/mix \\[1\\]/**)",
+        `Edit(/${join(process.cwd(), ".archives")}/**)`,
+      ]);
+    });
+
+    test("resolves a relative directory as mix does", () => {
+      process.env.MIX_HOME = ".mix";
+      expect(mixHomeDenyRules()).toEqual([
+        "Edit(~/.mix/**)",
+        `Edit(/${join(process.cwd(), ".mix")}/**)`,
+      ]);
+    });
+
+    test("covers the XDG directory when MIX_XDG is set", () => {
+      process.env.MIX_XDG = "1";
+      expect(mixHomeDenyRules()).toEqual([
+        "Edit(~/.mix/**)",
+        `Edit(/${join(dir, "home", ".local/share/mix")}/**)`,
+      ]);
+      process.env.XDG_DATA_HOME = "/data";
+      expect(mixHomeDenyRules()).toContain("Edit(//data/mix/**)");
+    });
+
+    test("leaves out a directory that holds the workspace", () => {
+      symlinkSync(process.cwd(), join(dir, "link"));
+      for (const path of [process.cwd(), "..", join(dir, "link")]) {
+        process.env.MIX_HOME = path;
+        expect(mixHomeDenyRules()).toEqual(["Edit(~/.mix/**)"]);
+      }
+    });
+  });
+
+  describe("tokenFileDenyRules", () => {
+    test("covers the identity token's directory and checkout's credentials", () => {
+      process.env.RUNNER_TEMP = "/runner/_temp";
+      expect(tokenFileDenyRules("/runner/_temp/wif/identity-token")).toEqual([
+        "Read(//runner/_temp/wif/**)",
+        "Read(//runner/_temp/git-credentials-*.config)",
+      ]);
+    });
+
+    test("leaves out what isn't there", () => {
+      expect(tokenFileDenyRules(undefined)).toEqual([]);
+    });
+
+    test("covers where a link leads too", () => {
+      const real = realpathSync(dir);
+      mkdirSync(join(real, "temp"));
+      symlinkSync(join(real, "temp"), join(real, "link"));
+      process.env.RUNNER_TEMP = join(real, "link");
+      expect(tokenFileDenyRules(undefined)).toEqual([
+        `Read(/${real}/link/git-credentials-*.config)`,
+        `Read(/${real}/temp/git-credentials-*.config)`,
+      ]);
+    });
+  });
+
+  describe("hideGitTokens", () => {
+    const TOKEN_URL =
+      "https://x-access-token:the-token@example.com:8443/o/r.git";
+    const config = () =>
+      readFileSync(join(dir, "repo", ".git", "config"), "utf8");
+    const fill = (username: string, env: Record<string, string> = {}) =>
+      execFileSync("git", ["credential", "fill"], {
+        encoding: "utf8",
+        input: `protocol=https\nhost=example.com:8443\n${username}\n`,
+        stdio: ["pipe", "pipe", "ignore"],
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", ...env },
+      });
+
+    beforeEach(() => {
+      git("remote", "add", "origin", TOKEN_URL);
+      git(
+        "config",
+        "--global",
+        "credential.helper",
+        "!f() { echo username=someone; echo password=other; }; f",
+      );
+    });
+
+    test("keeps the token out of the config, and gives it to git", () => {
+      hideGitTokens("the-token", "https://example.com:8443");
+      expect(config()).not.toContain("the-token");
+      expect(git("config", "remote.origin.url").trim()).toBe(
+        "https://x-access-token@example.com:8443/o/r.git",
+      );
+      expect(fill("username=x-access-token\n")).toContain(
+        "password=the-token\n",
+      );
+    });
+
+    test("gives git GH_TOKEN where the session's own variable is removed", () => {
+      hideGitTokens("the-token", "https://example.com:8443");
+      expect(
+        fill("username=x-access-token\n", {
+          CLAUDE_ACTION_GIT_TOKEN: "",
+          GH_TOKEN: "gh-token",
+        }),
+      ).toContain("password=gh-token\n");
+    });
+
+    test("leaves other URLs on the server to the credentials set for them", () => {
+      hideGitTokens("the-token", "https://example.com:8443");
+      expect(fill("")).toContain("password=other\n");
+    });
+
+    test("gives the token to a submodule with a URL relative to origin's", () => {
+      hideGitTokens("the-token", "https://example.com:8443");
+      process.chdir(dir);
+      expect(fill("username=x-access-token\n")).toContain(
+        "password=the-token\n",
+      );
+    });
+
+    test("keeps the token out even where global config can't be written", () => {
+      process.env.GIT_CONFIG_GLOBAL = join(dir, "missing", "config");
+      hideGitTokens("the-token", "https://example.com:8443");
+      expect(config()).not.toContain("the-token");
+      expect(warnings()).toHaveLength(1);
+    });
+
+    describe("with the header of actions/checkout", () => {
+      const KEY = "http.https://example.com:8443/.extraheader";
+      const header = (token: string) =>
+        `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+      const hide = () => hideGitTokens("the-token", "https://example.com:8443");
+      let file: string;
+
+      beforeEach(() => {
+        process.env.RUNNER_TEMP = dir;
+        file = join(dir, "git-credentials-1.config");
+        git("config", "--file", file, KEY, header("checkout-token"));
+        // As checkout v6 does, also for a path that doesn't exist
+        const gitDir = join(realpathSync(dir), "repo", ".git");
+        git("config", `includeIf.gitdir:${gitDir}.path`, file);
+        git("config", "includeIf.gitdir:/github/workspace/.git.path", file);
+      });
+
+      test("takes it out of the included file", () => {
+        expect(git("config", "--get", KEY)).toContain("basic");
+        hide();
+        expect(() => git("config", "--get", KEY)).toThrow();
+        expect(readFileSync(file, "utf8")).not.toContain("basic");
+      });
+
+      test("takes it out of the repository's config", () => {
+        git(
+          "config",
+          "--unset-all",
+          `includeIf.gitdir:${join(realpathSync(dir), "repo", ".git")}.path`,
+        );
+        git("config", KEY, header("checkout-token"));
+        hide();
+        expect(config()).not.toContain("basic");
+        expect(fill("")).toContain("password=checkout-token\n");
+      });
+
+      test("git keeps using its token, for the server and only here", () => {
+        hide();
+        for (const username of ["username=x-access-token\n", ""]) {
+          expect(fill(username)).toContain("password=checkout-token\n");
+        }
+        process.chdir(dir);
+        expect(fill("")).toContain("password=other\n");
+        expect(fill("username=x-access-token\n")).toContain(
+          "password=the-token\n",
+        );
+      });
+
+      test("a submodule that shares the header keeps its token", () => {
+        const helperKey = "credential.https://example.com:8443.helper";
+        const [shared, other] = ["shared", "other"].map((name) => {
+          const module = join(dir, "repo", ".git", "modules", name);
+          git("init", "-q", "--bare", module);
+          return join(module, "config");
+        });
+        git("config", "--file", shared!, "includeIf.gitdir:/x.path", file);
+        const before = readFileSync(shared!, "utf8");
+        const otherBefore = readFileSync(other!, "utf8");
+        const restore = snapshotSessionFiles(hide);
+        expect(
+          git("config", "--file", shared!, "--get-all", helperKey),
+        ).toContain("git-credentials-session.config");
+        // It didn't have the header, so its credentials stay
+        expect(readFileSync(other!, "utf8")).toBe(otherBefore);
+        git("config", "--file", shared!, "core.worktree", "/moved");
+        restore();
+        expect(readFileSync(shared!, "utf8")).not.toContain("helper");
+        expect(readFileSync(shared!, "utf8")).toContain("/moved");
+        expect(readFileSync(shared!, "utf8")).toContain(
+          before.trim().slice(0, 20),
+        );
+      });
+
+      test("doesn't use the token of a submodule here", () => {
+        git("config", "--file", file, "--unset-all", KEY);
+        const module = join(dir, "repo", ".git", "modules", "lib");
+        git("init", "-q", "--bare", module);
+        git(
+          "config",
+          "--file",
+          join(module, "config"),
+          KEY,
+          header("lib-token"),
+        );
+        hide();
+        expect(fill("username=x-access-token\n")).toContain(
+          "password=the-token\n",
+        );
+        expect(git("config", "--file", join(module, "config"), KEY)).toContain(
+          "basic",
+        );
+      });
+
+      test("keeps the token out of the environment, in a file for the session", () => {
+        const restore = snapshotSessionFiles(hide);
+        expect(JSON.stringify(process.env)).not.toContain("checkout-token");
+        const tokenFile = join(
+          process.env.RUNNER_TEMP!,
+          "git-credentials-session.config",
+        );
+        expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
+        // As action.yml does after a killed run
+        rmSync(tokenFile);
+        expect(
+          fill("username=x-access-token\n", { GH_TOKEN: "later-token" }),
+        ).toContain("password=later-token\n");
+        restore();
+        expect(existsSync(tokenFile)).toBe(false);
+      });
+
+      test("does so when origin's URL has no token", () => {
+        git("config", "remote.origin.url", "https://example.com:8443/o/r.git");
+        hide();
+        expect(fill("")).toContain("password=checkout-token\n");
+      });
+
+      test("leaves the helper that the action set for the server", () => {
+        const key = "credential.https://example.com:8443.helper";
+        git("config", key, "!f() { echo username=x; echo password=own; }; f");
+        hideGitTokens("the-token", "https://example.com:8443", {
+          hasOwnHelper: true,
+        });
+        expect(() => git("config", "--get", KEY)).toThrow();
+        expect(git("config", "--local", "--get-all", key)).not.toContain(
+          "CLAUDE_ACTION",
+        );
+        expect(git("config", "--local", "--get-all", key)).not.toContain(
+          "git-credentials",
+        );
+      });
+
+      test("replaces a helper that an earlier step left", () => {
+        git("config", "credential.https://example.com:8443.helper", "!false");
+        hide();
+        expect(fill("")).toContain("password=checkout-token\n");
+      });
+
+      test("leaves a header in global config", () => {
+        git("config", "--global", KEY, header("global-token"));
+        hide();
+        expect(git("config", "--global", "--get", KEY)).toContain("basic");
+      });
+
+      test("leaves a header that isn't checkout's", () => {
+        git("config", "--file", file, "--add", KEY, "X-Custom: value");
+        hide();
+        expect(git("config", "--get", KEY)).toContain("X-Custom");
+      });
+
+      test("puts it back after the session", () => {
+        const before = readFileSync(file, "utf8");
+        const restore = snapshotSessionFiles(hide);
+        expect(readFileSync(file, "utf8")).not.toBe(before);
+        restore();
+        expect(readFileSync(file, "utf8")).toBe(before);
+        expect(git("config", "--get", KEY)).toContain("basic");
+        expect(warnings()).toEqual([]);
+      });
+    });
+
+    test("works in a bare repository", () => {
+      const bare = join(dir, "bare.git");
+      git("init", "-q", "--bare", bare);
+      git("-C", bare, "config", "remote.origin.url", TOKEN_URL);
+      process.chdir(bare);
+      hideGitTokens("the-token", "https://example.com:8443");
+      expect(readFileSync(join(bare, "config"), "utf8")).not.toContain(
+        "the-token",
+      );
+    });
+
+    test("is undone after the session", () => {
+      const before = config();
+      const globalConfig = join(dir, "home", ".gitconfig");
+      const globalBefore = readFileSync(globalConfig, "utf8");
+      const restore = snapshotSessionFiles(() =>
+        hideGitTokens("the-token", "https://example.com:8443"),
+      );
+      expect(config()).not.toContain("the-token");
+      restore();
+      expect(config()).toBe(before);
+      expect(readFileSync(globalConfig, "utf8")).toBe(globalBefore);
+      expect(warnings()).toEqual([]);
+    });
+
+    test.each([
+      "https://x-access-token:their-token@example.com/o/r.git",
+      "https://x-access-token@example.com/o/r.git",
+      "git@example.com:o/r.git",
+    ])("leaves another URL alone (%s)", (url) => {
+      git("remote", "set-url", "origin", url);
+      const before = config();
+      hideGitTokens("the-token", "https://example.com:8443");
+      expect(config()).toBe(before);
+    });
+
+    test("does nothing without an origin", () => {
+      git("remote", "remove", "origin");
+      const before = config();
+      hideGitTokens("the-token", "https://example.com:8443");
+      expect(config()).toBe(before);
+      expect(warnings()).toEqual([]);
+    });
   });
 });

@@ -1,8 +1,9 @@
 import { realpath } from "fs/promises";
-import { resolve, sep } from "path";
+import { relative, resolve, sep } from "path";
 
 /**
- * Validates that a file path resolves within the repository root.
+ * Validates that a file path resolves within the repository root, and not to git's own
+ * files, which can hold credentials.
  * Prevents path traversal attacks via "../" sequences and symlinks.
  * @param filePath - The file path to validate (can be relative or absolute)
  * @param repoRoot - The repository root directory
@@ -58,6 +59,11 @@ export async function validatePathWithinRepo(
     !resolvedPath.startsWith(resolvedRoot + sep)
   ) {
     throw new Error(`Path '${filePath}' resolves outside the repository root`);
+  }
+
+  const names = relative(resolvedRoot, resolvedPath).toLowerCase().split(sep);
+  if (names.includes(".git")) {
+    throw new Error(`Path '${filePath}' resolves to one of git's own files`);
   }
 
   return resolvedPath;
