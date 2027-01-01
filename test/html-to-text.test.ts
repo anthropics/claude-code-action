@@ -93,6 +93,14 @@ describe("githubHtmlToText", () => {
     );
   });
 
+  it("preserves whitespace-only changes in a quoted diff", () => {
+    const html =
+      '<blockquote><pre lang="diff"><code>-line  \n+line\n </code></pre></blockquote><p>after   </p><p>end</p>';
+    expect(githubHtmlToText(html)).toBe(
+      "> ```diff\n> -line  \n> +line\n>  \n> ```\n\nafter\n\nend",
+    );
+  });
+
   it("keeps strikethrough and reads newlines in the HTML as spaces", () => {
     expect(githubHtmlToText("<p>do <del>not</del>\nmerge</p>")).toBe(
       "do ~~not~~ merge",
