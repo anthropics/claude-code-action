@@ -1,6 +1,7 @@
 import { checkHumanActor } from "../../github/validation/actor";
 import { defaultsToAutoMode } from "../permission-mode";
 import { pinPushBranch } from "../../github/operations/session-guard";
+import { createJobRunLink } from "../../github/operations/comments/common";
 import { createInitialComment } from "../../github/operations/comments/create-initial";
 import { setupBranch } from "../../github/operations/branch";
 import {
@@ -74,6 +75,29 @@ export async function prepareTagMode({
     originalBody,
     includeCommentsByActor: context.inputs.includeCommentsByActor,
     excludeCommentsByActor: context.inputs.excludeCommentsByActor,
+  }).catch(async (error) => {
+    // run.ts only gets the comment ID once preparation returns. Until then
+    // it can't replace the working message if fetching the context fails.
+    const { owner, repo } = context.repository;
+    const subject = context.isPR ? "pull request" : "issue";
+    const update = {
+      owner,
+      repo,
+      comment_id: commentId,
+      body: `Claude Code could not load the ${subject} context.\n\n${createJobRunLink(owner, repo, context.runId)}`,
+    };
+    try {
+      // An inline reply may have fallen back to an issue comment. Only
+      // update the type we created, even if that comment has been deleted.
+      if ("pull_request_review_id" in commentData) {
+        await octokit.rest.rest.pulls.updateReviewComment(update);
+      } else {
+        await octokit.rest.rest.issues.updateComment(update);
+      }
+    } catch {
+      console.error("Failed to update tracking comment");
+    }
+    throw error;
   });
 
   // Setup branch
