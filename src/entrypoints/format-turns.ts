@@ -30,7 +30,7 @@ export type ContentItem = {
 };
 
 export type Message = {
-  content: ContentItem[];
+  content: string | ContentItem[];
   usage?: {
     input_tokens?: number;
     output_tokens?: number;
@@ -247,6 +247,14 @@ export function formatToolWithResult(
   return result;
 }
 
+function contentBlocks(message?: Message): ContentItem[] {
+  const content = message?.content;
+  if (!content) return [];
+  return typeof content === "string"
+    ? [{ type: "text", text: content }]
+    : content;
+}
+
 export function groupTurnsNaturally(data: Turn[]): GroupedContent[] {
   const groupedContent: GroupedContent[] = [];
   const toolResultsMap = new Map<string, ToolResult>();
@@ -254,7 +262,8 @@ export function groupTurnsNaturally(data: Turn[]): GroupedContent[] {
   // First pass: collect all tool results by tool_use_id
   for (const turn of data) {
     if (turn.type === "user") {
-      const content = turn.message?.content || [];
+      const content = turn.message?.content;
+      if (!Array.isArray(content)) continue;
       for (const item of content) {
         if (item.type === "tool_result" && item.tool_use_id) {
           toolResultsMap.set(item.tool_use_id, {
@@ -288,9 +297,8 @@ export function groupTurnsNaturally(data: Turn[]): GroupedContent[] {
         });
       }
     } else if (turnType === "assistant") {
-      const message = turn.message || { content: [] };
-      const content = message.content || [];
-      const usage = message.usage || {};
+      const content = contentBlocks(turn.message);
+      const usage = turn.message?.usage || {};
 
       // Process content items
       const textParts: string[] = [];
@@ -328,8 +336,7 @@ export function groupTurnsNaturally(data: Turn[]): GroupedContent[] {
       }
     } else if (turnType === "user") {
       // Handle user messages that aren't tool results
-      const message = turn.message || { content: [] };
-      const content = message.content || [];
+      const content = contentBlocks(turn.message);
       const textParts: string[] = [];
 
       for (const item of content) {
