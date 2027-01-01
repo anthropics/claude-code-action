@@ -578,7 +578,7 @@ ${
   eventData.commentBody
     ? `
 <trigger_comment>
-${formatBody(eventData.commentBody, imageUrlMap)}
+${formatTypedBody(eventData.commentBody, imageUrlMap)}
 </trigger_comment>`
     : ""
 }
@@ -709,7 +709,7 @@ ${
     eventData.eventName === "pull_request_review") &&
   eventData.commentBody
     ? `<trigger_comment>
-${formatBody(eventData.commentBody, imageUrlMap)}
+${formatTypedBody(eventData.commentBody, imageUrlMap)}
 </trigger_comment>`
     : ""
 }
