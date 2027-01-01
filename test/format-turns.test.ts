@@ -294,6 +294,26 @@ describe("groupTurnsNaturally", () => {
     expect(result[0]?.text_parts).toEqual(["Please help me"]);
   });
 
+  test("renders string user content like a text block in the step summary", () => {
+    const text = "Please check the diff.\nThen summarize it.";
+    const reply: Turn = {
+      type: "assistant",
+      message: { content: [{ type: "text", text: "Looks good." }] },
+    };
+    const summary = formatTurnsFromData([
+      { type: "user", message: { content: text } },
+      reply,
+    ]);
+
+    expect(summary).toContain(`## 👤 User\n\n${text}\n\n---\n\nLooks good.`);
+    expect(summary).toBe(
+      formatTurnsFromData([
+        { type: "user", message: { content: [{ type: "text", text }] } },
+        reply,
+      ]),
+    );
+  });
+
   test("groups final results", () => {
     const data: Turn[] = [
       {
