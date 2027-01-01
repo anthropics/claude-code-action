@@ -57,6 +57,14 @@ describe("validatePathWithinRepo", () => {
         validatePathWithinRepo(".gitignore", repoRoot),
       ).resolves.toBe(resolve(realRepoRoot, ".gitignore"));
     });
+
+    it("should reject paths to files that do not exist yet", async () => {
+      for (const path of [".git/hooks/pre-commit", "other/.git/config"]) {
+        await expect(validatePathWithinRepo(path, repoRoot)).rejects.toThrow(
+          /git's own files/,
+        );
+      }
+    });
   });
 
   describe("valid paths", () => {

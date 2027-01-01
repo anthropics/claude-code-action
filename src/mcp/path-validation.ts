@@ -33,24 +33,29 @@ export async function validatePathWithinRepo(
   } catch {
     // File doesn't exist yet - fall back to checking the parent directory
     // This handles the case where we're creating a new file
+    const names = relative(resolvedRoot, initialPath).toLowerCase().split(sep);
+    if (names.includes(".git")) {
+      throw new Error(`Path '${filePath}' resolves to one of git's own files`);
+    }
     const parentDir = resolve(initialPath, "..");
+    let resolvedParent: string;
     try {
-      const resolvedParent = await realpath(parentDir);
-      if (
-        resolvedParent !== resolvedRoot &&
-        !resolvedParent.startsWith(resolvedRoot + sep)
-      ) {
-        throw new Error(
-          `Path '${filePath}' resolves outside the repository root`,
-        );
-      }
-      // Parent is valid, return the initial path since file doesn't exist yet
-      return initialPath;
+      resolvedParent = await realpath(parentDir);
     } catch {
       throw new Error(
         `Path '${filePath}' resolves outside the repository root`,
       );
     }
+    if (
+      resolvedParent !== resolvedRoot &&
+      !resolvedParent.startsWith(resolvedRoot + sep)
+    ) {
+      throw new Error(
+        `Path '${filePath}' resolves outside the repository root`,
+      );
+    }
+    // Parent is valid, return the initial path since file doesn't exist yet
+    return initialPath;
   }
 
   // Path must be within repo root (or be the root itself)
