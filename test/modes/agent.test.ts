@@ -7,7 +7,7 @@ import {
   spyOn,
   mock,
 } from "bun:test";
-import { prepareAgentMode } from "../../src/modes/agent";
+import { createAgentPrompt, prepareAgentMode } from "../../src/modes/agent";
 import { createMockAutomationContext } from "../mockContext";
 import * as core from "@actions/core";
 import * as gitConfig from "../../src/github/operations/git-config";
@@ -466,6 +466,25 @@ describe("Agent Mode", () => {
     // should not include any MCP config
     // Should be empty or just whitespace when no MCP servers are included
     expect(result.claudeArgs).not.toContain("--mcp-config");
+  });
+
+  describe("createAgentPrompt", () => {
+    const create = (prompt: string) => {
+      const context = createMockAutomationContext({ eventName: "schedule" });
+      context.inputs.prompt = prompt;
+      context.repository.full_name = "acme/widgets";
+      return createAgentPrompt(context);
+    };
+
+    test("names the repository after the workflow's prompt", () => {
+      expect(create("Find bugs.")).toStartWith(
+        "Find bugs.\n\nThis workflow runs in the GitHub repository acme/widgets.",
+      );
+    });
+
+    test("leaves slash commands as they are", () => {
+      expect(create("/review 12")).toBe("/review 12");
+    });
   });
 
   describe("git credential configuration", () => {
